@@ -656,7 +656,7 @@ public class VMCtl {
         if gui {
             vfkitCmd += [
                 "--gui",
-                "--device", "virtio-gpu,width=800,height=600",
+                "--device", "virtio-gpu,width=1280,height=800",
                 "--device", "virtio-input,keyboard",
                 "--device", "virtio-input,pointing",
             ]
