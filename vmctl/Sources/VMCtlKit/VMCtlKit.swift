@@ -573,13 +573,15 @@ public class VMCtl {
     // MARK: updateConfig
 
     public func updateConfig(name: String, cpus: Int? = nil, memoryMB: Int? = nil,
-                              sharedFolders: [SharedFolderConfig]? = nil) throws {
+                              sharedFolders: [SharedFolderConfig]? = nil,
+                              networks: [NetworkConfig]? = nil) throws {
         let dir = try resolveVMDir(name)
         let cfgPath = dir.appendingPathComponent("vm.yaml")
         var cfg = try loadConfig(cfgPath)
         if let cpus { cfg.vm.cpus = cpus }
         if let memoryMB { cfg.vm.memory_mb = memoryMB }
         if let sharedFolders { cfg.shared_folders = sharedFolders.isEmpty ? nil : sharedFolders }
+        if let networks { cfg.networks = networks }
         try saveConfig(cfg, to: cfgPath)
     }
 

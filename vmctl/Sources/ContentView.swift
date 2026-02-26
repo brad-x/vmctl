@@ -82,6 +82,7 @@ struct DetailView: View {
     @State private var editMemory = ""
     @State private var memoryUnit = "GB"
     @State private var sharedFolders: [SharedFolderConfig] = []
+    @State private var editNetworks: [NetworkConfig] = []
     @State private var hasInitialized = false
 
     private var isBusy: Bool { manager.actionInProgress == vm.name }
@@ -100,6 +101,11 @@ struct DetailView: View {
             }
         }
         sharedFolders = vm.shared_folders ?? []
+        if let cfg = try? VMCtl().loadConfig(
+            URL(fileURLWithPath: vm.dir).appendingPathComponent("vm.yaml")
+        ) {
+            editNetworks = cfg.networks
+        }
     }
 
     private func saveConfig() {
@@ -124,6 +130,15 @@ struct DetailView: View {
             Task { await manager.refresh() }
         } catch {
             manager.lastError = "Failed to save shared folders: \(error.localizedDescription)"
+        }
+    }
+
+    private func saveNetworks() {
+        do {
+            try VMCtl().updateConfig(name: vm.name, networks: editNetworks)
+            Task { await manager.refresh() }
+        } catch {
+            manager.lastError = "Failed to save network config: \(error.localizedDescription)"
         }
     }
 
@@ -337,30 +352,174 @@ struct DetailView: View {
 
     private var networkSection: some View {
         GroupBox("Network Interfaces") {
-            if vm.sortedInterfaces.isEmpty {
-                Text("No interfaces configured")
-                    .foregroundColor(.secondary)
-                    .padding(8)
-            } else {
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-                    GridRow {
-                        Text("Interface").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                        Text("MAC Address").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                        Text("IP Address").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                    }
-                    Divider()
-                    ForEach(vm.sortedInterfaces, id: \.name) { iface in
+            if vm.isRunning {
+                // Running: read-only with MAC/IP
+                if vm.sortedInterfaces.isEmpty {
+                    Text("No interfaces configured")
+                        .foregroundColor(.secondary)
+                        .padding(8)
+                } else {
+                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
                         GridRow {
-                            Text(iface.name)
-                                .font(.system(size: 12, design: .monospaced))
-                            Text(iface.mac)
-                                .font(.system(size: 12, design: .monospaced))
-                                .textSelection(.enabled)
-                            Text(iface.ip ?? "—")
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundColor(iface.ip != nil ? .primary : .secondary)
-                                .textSelection(.enabled)
+                            Text("Interface").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                            Text("MAC Address").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                            Text("IP Address").font(.caption.weight(.semibold)).foregroundColor(.secondary)
                         }
+                        Divider()
+                        ForEach(vm.sortedInterfaces, id: \.name) { iface in
+                            GridRow {
+                                Text(iface.name)
+                                    .font(.system(size: 12, design: .monospaced))
+                                Text(iface.mac)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .textSelection(.enabled)
+                                Text(iface.ip ?? "—")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundColor(iface.ip != nil ? .primary : .secondary)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .padding(8)
+                }
+            } else {
+                // Stopped: editable config
+                VStack(alignment: .leading, spacing: 8) {
+                    if editNetworks.isEmpty {
+                        Text("No interfaces configured")
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .center)
+                    }
+                    ForEach(Array(editNetworks.enumerated()), id: \.offset) { idx, net in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(net.name)
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                if let mac = vm.interfaces[net.name]?.mac {
+                                    Text(mac)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                        .textSelection(.enabled)
+                                }
+                                Spacer()
+                                Button {
+                                    saveNetworks()
+                                } label: {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundColor(.green)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Save network config")
+                                Button(role: .destructive) {
+                                    editNetworks.remove(at: idx)
+                                    for i in editNetworks.indices {
+                                        editNetworks[i].name = "eth\(i)"
+                                    }
+                                    saveNetworks()
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundColor(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            Picker("Mode", selection: Binding(
+                                get: { editNetworks[idx].mode },
+                                set: { newMode in
+                                    editNetworks[idx].mode = newMode
+                                    if newMode == "shared" {
+                                        editNetworks[idx].start_address = "10.0.4.10"
+                                        editNetworks[idx].end_address = "10.0.4.200"
+                                        editNetworks[idx].subnet_mask = "255.255.255.0"
+                                        editNetworks[idx].interface = nil
+                                    } else {
+                                        editNetworks[idx].start_address = nil
+                                        editNetworks[idx].end_address = nil
+                                        editNetworks[idx].subnet_mask = nil
+                                        editNetworks[idx].interface = "en0"
+                                    }
+                                    saveNetworks()
+                                }
+                            )) {
+                                Text("Shared (NAT)").tag("shared")
+                                Text("Bridged").tag("bridged")
+                            }
+                            .pickerStyle(.segmented)
+
+                            if net.mode == "shared" {
+                                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                                    GridRow {
+                                        Text("Start IP")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                            .frame(width: 70, alignment: .trailing)
+                                        TextField("10.0.4.10", text: Binding(
+                                            get: { editNetworks[idx].start_address ?? "" },
+                                            set: { editNetworks[idx].start_address = $0 }
+                                        ))
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .onSubmit { saveNetworks() }
+                                    }
+                                    GridRow {
+                                        Text("End IP")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                            .frame(width: 70, alignment: .trailing)
+                                        TextField("10.0.4.200", text: Binding(
+                                            get: { editNetworks[idx].end_address ?? "" },
+                                            set: { editNetworks[idx].end_address = $0 }
+                                        ))
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .onSubmit { saveNetworks() }
+                                    }
+                                    GridRow {
+                                        Text("Mask")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                            .frame(width: 70, alignment: .trailing)
+                                        TextField("255.255.255.0", text: Binding(
+                                            get: { editNetworks[idx].subnet_mask ?? "" },
+                                            set: { editNetworks[idx].subnet_mask = $0 }
+                                        ))
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .onSubmit { saveNetworks() }
+                                    }
+                                }
+                            } else {
+                                HStack {
+                                    Text("Interface")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.secondary)
+                                    TextField("Default: en0", text: Binding(
+                                        get: { editNetworks[idx].interface ?? "" },
+                                        set: { editNetworks[idx].interface = $0 }
+                                    ))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .onSubmit { saveNetworks() }
+                                }
+                            }
+                        }
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.05)))
+                        if idx < editNetworks.count - 1 { Divider() }
+                    }
+
+                    Divider()
+                    Button {
+                        editNetworks.append(NetworkConfig(
+                            name: "eth\(editNetworks.count)",
+                            mode: "shared",
+                            start_address: "10.0.4.10",
+                            end_address: "10.0.4.200",
+                            subnet_mask: "255.255.255.0"
+                        ))
+                        saveNetworks()
+                    } label: {
+                        Label("Add Interface", systemImage: "plus.circle")
                     }
                 }
                 .padding(8)
