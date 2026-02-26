@@ -1,7 +1,6 @@
 import SwiftUI
 import Combine
 import UniformTypeIdentifiers
-//import VMCtlKit
 
 // MARK: - ViewModel
 
@@ -253,87 +252,86 @@ struct DetailView: View {
 
     // MARK: - Shared Folders
 
-
     private var sharedFoldersSection: some View {
-            GroupBox("Shared Folders (VirtioFS)") {
-                VStack(alignment: .leading, spacing: 8) {
-                    if sharedFolders.isEmpty {
-                        Text("No shared folders configured")
-                            .foregroundColor(.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .center)
-                    } else {
-                        ForEach(Array(sharedFolders.enumerated()), id: \.offset) { idx, folder in
-                            HStack(spacing: 8) {
-                                Image(systemName: "folder.fill")
-                                    .foregroundColor(.secondary)
-                                    .frame(width: 16)
-                                Text(folder.path)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text("Tag:")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(.secondary)
-                                TextField("mount-tag", text: Binding(
-                                    get: { sharedFolders[idx].tag },
-                                    set: { sharedFolders[idx].tag = $0 }
-                                ))
-                                .textFieldStyle(.roundedBorder)
+        GroupBox("Shared Folders (VirtioFS)") {
+            VStack(alignment: .leading, spacing: 8) {
+                if sharedFolders.isEmpty {
+                    Text("No shared folders configured")
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .center)
+                } else {
+                    ForEach(Array(sharedFolders.enumerated()), id: \.offset) { idx, folder in
+                        HStack(spacing: 8) {
+                            Image(systemName: "folder.fill")
+                                .foregroundColor(.secondary)
+                                .frame(width: 16)
+                            Text(folder.path)
                                 .font(.system(size: 11, design: .monospaced))
-                                .frame(width: 120)
-                                .onSubmit { saveSharedFolders() }
-                                Button {
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text("Tag:")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(.secondary)
+                            TextField("mount-tag", text: Binding(
+                                get: { sharedFolders[idx].tag },
+                                set: { sharedFolders[idx].tag = $0 }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(width: 120)
+                            .onSubmit { saveSharedFolders() }
+                            Button {
+                                saveSharedFolders()
+                            } label: {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundColor(.green)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Save tag")
+                            if !vm.isRunning {
+                                Button(role: .destructive) {
+                                    sharedFolders.remove(at: idx)
                                     saveSharedFolders()
                                 } label: {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundColor(.green)
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundColor(.secondary)
                                 }
                                 .buttonStyle(.plain)
-                                .help("Save tag")
-                                if !vm.isRunning {
-                                    Button(role: .destructive) {
-                                        sharedFolders.remove(at: idx)
-                                        saveSharedFolders()
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .foregroundColor(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
                             }
-                            .padding(.vertical, 2)
-                            if idx < sharedFolders.count - 1 { Divider() }
                         }
-                    }
-
-                    if !vm.isRunning {
-                        Divider()
-                        Button {
-                            let panel = NSOpenPanel()
-                            panel.canChooseFiles = false
-                            panel.canChooseDirectories = true
-                            panel.allowsMultipleSelection = true
-                            if panel.runModal() == .OK {
-                                for url in panel.urls {
-                                    let tag = url.lastPathComponent
-                                        .lowercased()
-                                        .replacingOccurrences(of: " ", with: "-")
-                                    if !sharedFolders.contains(where: { $0.path == url.path }) {
-                                        sharedFolders.append(SharedFolderConfig(path: url.path, tag: tag))
-                                    }
-                                }
-                                saveSharedFolders()
-                            }
-                        } label: {
-                            Label("Add Folder…", systemImage: "plus.circle")
-                        }
+                        .padding(.vertical, 2)
+                        if idx < sharedFolders.count - 1 { Divider() }
                     }
                 }
-                .padding(8)
+
+                if !vm.isRunning {
+                    Divider()
+                    Button {
+                        let panel = NSOpenPanel()
+                        panel.canChooseFiles = false
+                        panel.canChooseDirectories = true
+                        panel.allowsMultipleSelection = true
+                        if panel.runModal() == .OK {
+                            for url in panel.urls {
+                                let tag = url.lastPathComponent
+                                    .lowercased()
+                                    .replacingOccurrences(of: " ", with: "-")
+                                if !sharedFolders.contains(where: { $0.path == url.path }) {
+                                    sharedFolders.append(SharedFolderConfig(path: url.path, tag: tag))
+                                }
+                            }
+                            saveSharedFolders()
+                        }
+                    } label: {
+                        Label("Add Folder…", systemImage: "plus.circle")
+                    }
+                }
             }
-            .frame(minWidth: 300)
+            .padding(8)
         }
+        .frame(minWidth: 300)
+    }
 
     // MARK: - Network Interfaces
 
@@ -480,6 +478,188 @@ struct EmptyDetailView: View {
     }
 }
 
+// MARK: - Create VM Sheet
+
+struct CreateVMView: View {
+    @ObservedObject var manager: VMManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = ""
+    @State private var cpus = "4"
+    @State private var memory = "4"
+    @State private var memoryUnit = "GB"
+    @State private var disk = "64"
+    @State private var diskUnit = "GB"
+    @State private var networks: [NetworkConfig] = [NetworkSpec.defaultShared]
+    @State private var isCreating = false
+    @State private var errorMessage: String?
+
+    private var isValid: Bool {
+        !name.trimmingCharacters(in: .whitespaces).isEmpty
+            && Int(cpus) != nil && Int(cpus)! > 0
+            && Int(memory) != nil && Int(memory)! > 0
+            && Int(disk) != nil && Int(disk)! > 0
+    }
+
+    private func filterNumeric(_ value: inout String) {
+        value = value.filter { $0.isNumber }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Create Virtual Machine")
+                    .font(.title3.weight(.semibold))
+                Spacer()
+            }
+            .padding()
+
+            Divider()
+
+            Form {
+                Section("Instance") {
+                    HStack {
+                        Text("Name")
+                            .frame(width: 60, alignment: .trailing)
+                        TextField("my-vm", text: $name)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    HStack {
+                        Text("CPUs")
+                            .frame(width: 60, alignment: .trailing)
+                        TextField("", text: $cpus)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 80)
+                            .onChange(of: cpus) { val in
+                                var v = val; filterNumeric(&v); cpus = v
+                            }
+                    }
+                    HStack {
+                        Text("Memory")
+                            .frame(width: 60, alignment: .trailing)
+                        TextField("", text: $memory)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 80)
+                            .onChange(of: memory) { val in
+                                var v = val; filterNumeric(&v); memory = v
+                            }
+                        Picker("", selection: $memoryUnit) {
+                            Text("MB").tag("MB")
+                            Text("GB").tag("GB")
+                        }
+                        .frame(width: 65)
+                    }
+                    HStack {
+                        Text("Disk")
+                            .frame(width: 60, alignment: .trailing)
+                        TextField("", text: $disk)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 80)
+                            .onChange(of: disk) { val in
+                                var v = val; filterNumeric(&v); disk = v
+                            }
+                        Picker("", selection: $diskUnit) {
+                            Text("GB").tag("GB")
+                            Text("TB").tag("TB")
+                        }
+                        .frame(width: 65)
+                    }
+                }
+
+                Section("Network") {
+                    ForEach(Array(networks.enumerated()), id: \.offset) { idx, net in
+                        HStack {
+                            Text(net.name)
+                                .font(.system(size: 12, design: .monospaced))
+                            Text("(\(net.mode))")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if networks.count > 1 {
+                                Button(role: .destructive) {
+                                    networks.remove(at: idx)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundColor(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    Text("Default: shared NAT (10.0.4.0/24)")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+
+                if let err = errorMessage {
+                    Section {
+                        Label(err, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.red)
+                            .font(.system(size: 12))
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+
+            Divider()
+
+            HStack {
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button {
+                    createVM()
+                } label: {
+                    if isCreating {
+                        ProgressView()
+                            .controlSize(.small)
+                            .padding(.horizontal, 8)
+                    } else {
+                        Text("Create")
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!isValid || isCreating)
+            }
+            .padding()
+        }
+        .frame(width: 420, height: 400)
+    }
+
+    private func createVM() {
+        errorMessage = nil
+        isCreating = true
+
+        let trimmedName = name.trimmingCharacters(in: .whitespaces)
+        let cpuCount = Int(cpus) ?? 4
+        let memStr = "\(memory)\(memoryUnit == "GB" ? "G" : "M")"
+        let diskStr = "\(disk)\(diskUnit == "TB" ? "T" : "G")"
+
+        do {
+            try VMCtl().create(
+                name: trimmedName,
+                cpus: cpuCount,
+                memory: memStr,
+                disk: diskStr,
+                networks: networks
+            )
+            Task {
+                await manager.refresh()
+                manager.selectedVM = trimmedName
+            }
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+            isCreating = false
+        }
+    }
+}
+
 // MARK: - Content View
 
 struct ContentView: View {
@@ -487,22 +667,37 @@ struct ContentView: View {
     @State private var autoRefreshTask: Task<Void, Never>?
     @State private var missingDeps: [String] = []
     @State private var showMissingAlert = false
+    @State private var showCreateSheet = false
 
     var body: some View {
         NavigationSplitView {
-            SidebarView(manager: manager)
-                .frame(minWidth: 180)
-                .toolbar {
-                    ToolbarItem(placement: .automatic) {
-                        Button {
-                            Task { await manager.refresh() }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .disabled(manager.isLoading)
-                        .help("Refresh VM list")
+            VStack(spacing: 0) {
+                SidebarView(manager: manager)
+                Divider()
+                HStack {
+                    Button {
+                        showCreateSheet = true
+                    } label: {
+                        Image(systemName: "plus")
                     }
+                    .buttonStyle(.plain)
+                    .help("Create new VM")
+
+                    Spacer()
+
+                    Button {
+                        Task { await manager.refresh() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(manager.isLoading)
+                    .help("Refresh VM list")
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            .frame(minWidth: 180)
         } detail: {
             if let name = manager.selectedVM,
                let vm = manager.vms.first(where: { $0.name == name }) {
@@ -512,6 +707,9 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 750, minHeight: 450)
+        .sheet(isPresented: $showCreateSheet) {
+            CreateVMView(manager: manager)
+        }
         .task {
             missingDeps = VMCtl.resolveDependencies()
             if !missingDeps.isEmpty {
@@ -529,7 +727,6 @@ struct ContentView: View {
         } message: {
             Text("The following binaries were not found:\n\n" + missingDeps.joined(separator: "\n") + "\n\nVM start will fail until these are installed.")
         }
-        .onDisappear { autoRefreshTask?.cancel() }
         .overlay(alignment: .bottom) {
             if let err = manager.lastError {
                 errorBanner(err)
