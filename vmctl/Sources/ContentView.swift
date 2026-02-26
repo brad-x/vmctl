@@ -1,0 +1,547 @@
+import SwiftUI
+import Combine
+import UniformTypeIdentifiers
+import VMCtlKit
+
+// MARK: - ViewModel
+
+@MainActor
+class VMManager: ObservableObject {
+    @Published var vms: [VMEntry] = []
+    @Published var selectedVM: String?
+    @Published var isLoading = false
+    @Published var actionInProgress: String?
+    @Published var lastError: String?
+
+    private let vmctl = VMCtl()
+
+    func refresh() async {
+        isLoading = true
+        lastError = nil
+        defer { isLoading = false }
+        do {
+            vms = try vmctl.list()
+        } catch {
+            lastError = "Failed to list VMs: \(error.localizedDescription)"
+        }
+    }
+
+    func start(_ name: String, iso: String? = nil, gui: Bool = false) async {
+        actionInProgress = name
+        lastError = nil
+        defer { actionInProgress = nil }
+        do {
+            try vmctl.start(name: name, iso: iso, gui: gui)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await refresh()
+        } catch {
+            lastError = "Start failed: \(error.localizedDescription)"
+        }
+    }
+
+    func stop(_ name: String) async {
+        actionInProgress = name
+        lastError = nil
+        defer { actionInProgress = nil }
+        do {
+            try vmctl.stop(name: name)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await refresh()
+        } catch {
+            lastError = "Stop failed: \(error.localizedDescription)"
+        }
+    }
+}
+
+// MARK: - Views
+
+struct SidebarView: View {
+    @ObservedObject var manager: VMManager
+
+    var body: some View {
+        List(manager.vms, selection: $manager.selectedVM) { vm in
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(vm.isRunning ? Color.green : Color.gray.opacity(0.4))
+                    .frame(width: 8, height: 8)
+                Text(vm.name)
+                    .font(.system(size: 13))
+            }
+            .tag(vm.name)
+            .padding(.vertical, 4)
+        }
+        .listStyle(.sidebar)
+    }
+}
+
+struct DetailView: View {
+    let vm: VMEntry
+    @ObservedObject var manager: VMManager
+    @State private var isoPath = ""
+    @State private var enableGUI = true
+    @State private var editCPUs = ""
+    @State private var editMemory = ""
+    @State private var memoryUnit = "GB"
+    @State private var sharedFolders: [SharedFolderConfig] = []
+    @State private var hasInitialized = false
+
+    private var isBusy: Bool { manager.actionInProgress == vm.name }
+
+    private func initFields() {
+        guard !hasInitialized else { return }
+        hasInitialized = true
+        editCPUs = vm.cpus.map(String.init) ?? ""
+        if let mb = vm.memory_mb {
+            if mb >= 1024 && mb % 1024 == 0 {
+                editMemory = String(mb / 1024)
+                memoryUnit = "GB"
+            } else {
+                editMemory = String(mb)
+                memoryUnit = "MB"
+            }
+        }
+        sharedFolders = vm.shared_folders ?? []
+    }
+
+    private func saveConfig() {
+        guard let cpus = Int(editCPUs), cpus > 0,
+              let memVal = Int(editMemory), memVal > 0 else { return }
+        let memMB = memoryUnit == "GB" ? memVal * 1024 : memVal
+        do {
+            try VMCtl().updateConfig(name: vm.name, cpus: cpus, memoryMB: memMB)
+            Task { await manager.refresh() }
+        } catch {
+            manager.lastError = "Failed to save config: \(error.localizedDescription)"
+        }
+    }
+
+    private func filterNumeric(_ value: inout String) {
+        value = value.filter { $0.isNumber }
+    }
+
+    private func saveSharedFolders() {
+        do {
+            try VMCtl().updateConfig(name: vm.name, sharedFolders: sharedFolders)
+            Task { await manager.refresh() }
+        } catch {
+            manager.lastError = "Failed to save shared folders: \(error.localizedDescription)"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            HStack {
+                Text(vm.name)
+                    .font(.title2.weight(.semibold))
+                Spacer()
+                statusBadge
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+            .background(Color(nsColor: .controlBackgroundColor))
+
+            Divider()
+
+            // Content
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    HStack(alignment: .top, spacing: 16) {
+                        infoSection
+                        sharedFoldersSection
+                    }
+                    networkSection
+                    actionsSection
+                }
+                .padding(24)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .onAppear { initFields() }
+        .onChange(of: vm.name) { _ in hasInitialized = false; initFields() }
+    }
+
+    // MARK: - Status Badge
+
+    private var statusBadge: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(vm.isRunning ? Color.green : Color.secondary.opacity(0.3))
+                .frame(width: 8, height: 8)
+            Text(vm.status.capitalized)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(vm.isRunning ? .green : .secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(vm.isRunning
+                      ? Color.green.opacity(0.1)
+                      : Color.secondary.opacity(0.08))
+        )
+    }
+
+    // MARK: - Instance Info
+
+    private var infoSection: some View {
+        GroupBox("Instance") {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                GridRow { lbl("Name"); Text(vm.name) }
+                GridRow {
+                    lbl("Status")
+                    Text(vm.status.capitalized)
+                        .foregroundColor(vm.isRunning ? .green : .secondary)
+                }
+                GridRow {
+                    lbl("CPUs")
+                    if vm.isRunning {
+                        Text(vm.cpus.map(String.init) ?? "—")
+                    } else {
+                        TextField("", text: $editCPUs)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 60)
+                            .onChange(of: editCPUs) { val in
+                                var v = val; filterNumeric(&v); editCPUs = v
+                            }
+                            .onSubmit { saveConfig() }
+                    }
+                }
+                GridRow {
+                    lbl("Memory")
+                    if vm.isRunning {
+                        Text(vm.memoryFormatted)
+                    } else {
+                        HStack(spacing: 6) {
+                            TextField("", text: $editMemory)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 80)
+                                .onChange(of: editMemory) { val in
+                                    var v = val; filterNumeric(&v); editMemory = v
+                                }
+                                .onSubmit { saveConfig() }
+                            Picker("", selection: $memoryUnit) {
+                                Text("MB").tag("MB")
+                                Text("GB").tag("GB")
+                            }
+                            .frame(width: 65)
+                            .onChange(of: memoryUnit) { _ in saveConfig() }
+                        }
+                    }
+                }
+                if let pid = vm.pid {
+                    GridRow { lbl("PID"); Text("\(pid)").monospacedDigit() }
+                }
+                if let s = vm.started_at {
+                    GridRow {
+                        lbl("Started")
+                        Text(s).font(.system(size: 12, design: .monospaced))
+                    }
+                }
+                GridRow {
+                    lbl("Directory")
+                    Text(vm.dir)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    // MARK: - Shared Folders
+
+    private var sharedFoldersSection: some View {
+        GroupBox("Shared Folders (VirtioFS)") {
+            VStack(alignment: .leading, spacing: 8) {
+                if sharedFolders.isEmpty {
+                    Text("No shared folders configured")
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .center)
+                } else {
+                    ForEach(Array(sharedFolders.enumerated()), id: \.offset) { idx, folder in
+                        HStack(spacing: 8) {
+                            Image(systemName: "folder.fill")
+                                .foregroundColor(.secondary)
+                                .frame(width: 16)
+                            Text(folder.path)
+                                .font(.system(size: 11, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text("Tag:")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(.secondary)
+                            TextField("mount-tag", text: Binding(
+                                get: { sharedFolders[idx].tag },
+                                set: { sharedFolders[idx].tag = $0 }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(width: 120)
+                            .onSubmit { saveSharedFolders() }
+                            if !vm.isRunning {
+                                Button(role: .destructive) {
+                                    sharedFolders.remove(at: idx)
+                                    saveSharedFolders()
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundColor(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                        if idx < sharedFolders.count - 1 { Divider() }
+                    }
+                }
+
+                if !vm.isRunning {
+                    Divider()
+                    Button {
+                        let panel = NSOpenPanel()
+                        panel.canChooseFiles = false
+                        panel.canChooseDirectories = true
+                        panel.allowsMultipleSelection = true
+                        if panel.runModal() == .OK {
+                            for url in panel.urls {
+                                let tag = url.lastPathComponent
+                                    .lowercased()
+                                    .replacingOccurrences(of: " ", with: "-")
+                                if !sharedFolders.contains(where: { $0.path == url.path }) {
+                                    sharedFolders.append(SharedFolderConfig(path: url.path, tag: tag))
+                                }
+                            }
+                            saveSharedFolders()
+                        }
+                    } label: {
+                        Label("Add Folder…", systemImage: "plus.circle")
+                    }
+                }
+            }
+            .padding(8)
+        }
+        .frame(minWidth: 300)
+    }
+
+    // MARK: - Network Interfaces
+
+    private var networkSection: some View {
+        GroupBox("Network Interfaces") {
+            if vm.sortedInterfaces.isEmpty {
+                Text("No interfaces configured")
+                    .foregroundColor(.secondary)
+                    .padding(8)
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                    GridRow {
+                        Text("Interface").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                        Text("MAC Address").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                        Text("IP Address").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                    }
+                    Divider()
+                    ForEach(vm.sortedInterfaces, id: \.name) { iface in
+                        GridRow {
+                            Text(iface.name)
+                                .font(.system(size: 12, design: .monospaced))
+                            Text(iface.mac)
+                                .font(.system(size: 12, design: .monospaced))
+                                .textSelection(.enabled)
+                            Text(iface.ip ?? "—")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundColor(iface.ip != nil ? .primary : .secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                .padding(8)
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    private var actionsSection: some View {
+        GroupBox("Instance Actions") {
+            VStack(alignment: .leading, spacing: 12) {
+                if vm.isRunning {
+                    HStack(spacing: 12) {
+                        Button {
+                            Task { await manager.stop(vm.name) }
+                        } label: {
+                            Label("Stop", systemImage: "stop.fill")
+                                .frame(minWidth: 80)
+                        }
+                        .controlSize(.large)
+                        .tint(.red)
+                        .disabled(isBusy)
+
+                        if isBusy { ProgressView().controlSize(.small) }
+
+                        Spacer()
+                        refreshBtn
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        Button {
+                            Task {
+                                await manager.start(vm.name,
+                                    iso: isoPath.isEmpty ? nil : isoPath,
+                                    gui: enableGUI)
+                            }
+                        } label: {
+                            Label("Start", systemImage: "play.fill")
+                                .frame(minWidth: 80)
+                        }
+                        .controlSize(.large)
+                        .tint(.green)
+                        .disabled(isBusy)
+
+                        if isBusy { ProgressView().controlSize(.small) }
+
+                        Divider().frame(height: 20)
+
+                        Toggle("GUI", isOn: $enableGUI)
+                            .toggleStyle(.checkbox)
+
+                        Divider().frame(height: 20)
+
+                        TextField("ISO path…", text: $isoPath)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                            .frame(maxWidth: 300)
+
+                        Button("Browse…") {
+                            let p = NSOpenPanel()
+                            p.allowedContentTypes = [
+                                UTType(filenameExtension: "iso")!,
+                                UTType(filenameExtension: "img")!,
+                            ]
+                            p.canChooseFiles = true
+                            p.canChooseDirectories = false
+                            if p.runModal() == .OK, let url = p.url {
+                                isoPath = url.path
+                            }
+                        }
+
+                        Spacer()
+                        refreshBtn
+                    }
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private var refreshBtn: some View {
+        Button {
+            Task { await manager.refresh() }
+        } label: {
+            Label("Refresh", systemImage: "arrow.clockwise")
+        }
+        .controlSize(.large)
+        .disabled(manager.isLoading)
+    }
+
+    private func lbl(_ t: String) -> some View {
+        Text(t)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundColor(.secondary)
+            .frame(width: 70, alignment: .trailing)
+    }
+}
+
+// MARK: - Empty Detail
+
+struct EmptyDetailView: View {
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 48))
+                .foregroundColor(.secondary.opacity(0.4))
+            Text("Select a VM")
+                .font(.title3)
+                .foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - Content View
+
+struct ContentView: View {
+    @StateObject private var manager = VMManager()
+    @State private var autoRefreshTask: Task<Void, Never>?
+
+    var body: some View {
+        NavigationSplitView {
+            SidebarView(manager: manager)
+                .frame(minWidth: 180)
+                .toolbar {
+                    ToolbarItem(placement: .automatic) {
+                        Button {
+                            Task { await manager.refresh() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .disabled(manager.isLoading)
+                        .help("Refresh VM list")
+                    }
+                }
+        } detail: {
+            if let name = manager.selectedVM,
+               let vm = manager.vms.first(where: { $0.name == name }) {
+                DetailView(vm: vm, manager: manager)
+            } else {
+                EmptyDetailView()
+            }
+        }
+        .frame(minWidth: 750, minHeight: 450)
+        .task {
+            await manager.refresh()
+            if manager.selectedVM == nil {
+                manager.selectedVM = manager.vms.first?.name
+            }
+        }
+        .onAppear { startAutoRefresh() }
+        .onDisappear { autoRefreshTask?.cancel() }
+        .overlay(alignment: .bottom) {
+            if let err = manager.lastError {
+                errorBanner(err)
+            }
+        }
+    }
+
+    private func startAutoRefresh() {
+        autoRefreshTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                guard !Task.isCancelled else { break }
+                await manager.refresh()
+            }
+        }
+    }
+
+    private func errorBanner(_ msg: String) -> some View {
+        HStack {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.yellow)
+            Text(msg)
+                .font(.system(size: 12))
+                .lineLimit(2)
+            Spacer()
+            Button("Dismiss") { manager.lastError = nil }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+        }
+        .padding(10)
+        .background(.ultraThinMaterial)
+        .cornerRadius(8)
+        .padding()
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}

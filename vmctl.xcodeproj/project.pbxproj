@@ -6,7 +6,29 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		6ABF418F2F4F9C09007C1E20 /* vmctl in Resources */ = {isa = PBXBuildFile; fileRef = 6ABF418E2F4F9C09007C1E20 /* vmctl */; };
+		6ABF41922F4F9D87007C1E20 /* vmctl-cli in Resources */ = {isa = PBXBuildFile; fileRef = 6ABF41912F4F9D87007C1E20 /* vmctl-cli */; };
+		6ABF41932F4F9D9D007C1E20 /* vmctl-cli in CopyFiles */ = {isa = PBXBuildFile; fileRef = 6ABF41912F4F9D87007C1E20 /* vmctl-cli */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		A201EF3A2F4E4D080079AA91 /* VMCtlKit in Frameworks */ = {isa = PBXBuildFile; productRef = A201EF392F4E4D080079AA91 /* VMCtlKit */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		6ABF418A2F4F974B007C1E20 /* CopyFiles */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 6;
+			files = (
+				6ABF41932F4F9D9D007C1E20 /* vmctl-cli in CopyFiles */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		6ABF418E2F4F9C09007C1E20 /* vmctl */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; name = vmctl; path = "../vmctl-cli/.build/arm64-apple-macosx/release/vmctl"; sourceTree = SOURCE_ROOT; };
+		6ABF41912F4F9D87007C1E20 /* vmctl-cli */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; name = "vmctl-cli"; path = "../vmctl-cli/.build/arm64-apple-macosx/release/vmctl-cli"; sourceTree = SOURCE_ROOT; };
 		A201EF132F4E343A0079AA91 /* vmctl.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = vmctl.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -16,6 +38,11 @@
 			path = vmctl;
 			sourceTree = "<group>";
 		};
+		A201EF402F4E57BF0079AA91 /* vmctl-cli */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "vmctl-cli";
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -23,6 +50,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A201EF3A2F4E4D080079AA91 /* VMCtlKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -32,7 +60,11 @@
 		A201EF0A2F4E343A0079AA91 = {
 			isa = PBXGroup;
 			children = (
+				6ABF41912F4F9D87007C1E20 /* vmctl-cli */,
+				6ABF418E2F4F9C09007C1E20 /* vmctl */,
 				A201EF152F4E343A0079AA91 /* vmctl */,
+				A201EF402F4E57BF0079AA91 /* vmctl-cli */,
+				A201EF462F4E583F0079AA91 /* Frameworks */,
 				A201EF142F4E343A0079AA91 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -45,6 +77,13 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
+		A201EF462F4E583F0079AA91 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -55,6 +94,7 @@
 				A201EF0F2F4E343A0079AA91 /* Sources */,
 				A201EF102F4E343A0079AA91 /* Frameworks */,
 				A201EF112F4E343A0079AA91 /* Resources */,
+				6ABF418A2F4F974B007C1E20 /* CopyFiles */,
 			);
 			buildRules = (
 			);
@@ -65,6 +105,7 @@
 			);
 			name = vmctl;
 			packageProductDependencies = (
+				A201EF392F4E4D080079AA91 /* VMCtlKit */,
 			);
 			productName = vmctl;
 			productReference = A201EF132F4E343A0079AA91 /* vmctl.app */;
@@ -94,6 +135,10 @@
 			);
 			mainGroup = A201EF0A2F4E343A0079AA91;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A201EF382F4E4D080079AA91 /* XCLocalSwiftPackageReference "../vmctl-cli" */,
+				A201EF492F4E589B0079AA91 /* XCRemoteSwiftPackageReference "swift-argument-parser" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A201EF142F4E343A0079AA91 /* Products */;
 			projectDirPath = "";
@@ -109,6 +154,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				6ABF41922F4F9D87007C1E20 /* vmctl-cli in Resources */,
+				6ABF418F2F4F9C09007C1E20 /* vmctl in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -250,14 +297,20 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				AUTOMATION_APPLE_EVENTS = NO;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = B464HRYD4Q;
-				ENABLE_APP_SANDBOX = YES;
-				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_PREVIEWS = YES;
-				ENABLE_USER_SELECTED_FILES = readonly;
+				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
+				ENABLE_RESOURCE_ACCESS_CALENDARS = NO;
+				ENABLE_RESOURCE_ACCESS_CAMERA = NO;
+				ENABLE_RESOURCE_ACCESS_CONTACTS = NO;
+				ENABLE_RESOURCE_ACCESS_LOCATION = NO;
+				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -268,6 +321,12 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "com.brad-x.vmctl";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
+				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
+				RUNTIME_EXCEPTION_ALLOW_JIT = NO;
+				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
+				RUNTIME_EXCEPTION_DEBUGGING_TOOL = NO;
+				RUNTIME_EXCEPTION_DISABLE_EXECUTABLE_PAGE_PROTECTION = NO;
+				RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION = NO;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
@@ -282,14 +341,20 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				AUTOMATION_APPLE_EVENTS = NO;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = B464HRYD4Q;
-				ENABLE_APP_SANDBOX = YES;
-				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_PREVIEWS = YES;
-				ENABLE_USER_SELECTED_FILES = readonly;
+				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
+				ENABLE_RESOURCE_ACCESS_CALENDARS = NO;
+				ENABLE_RESOURCE_ACCESS_CAMERA = NO;
+				ENABLE_RESOURCE_ACCESS_CONTACTS = NO;
+				ENABLE_RESOURCE_ACCESS_LOCATION = NO;
+				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -300,6 +365,12 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "com.brad-x.vmctl";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
+				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
+				RUNTIME_EXCEPTION_ALLOW_JIT = NO;
+				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
+				RUNTIME_EXCEPTION_DEBUGGING_TOOL = NO;
+				RUNTIME_EXCEPTION_DISABLE_EXECUTABLE_PAGE_PROTECTION = NO;
+				RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION = NO;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
@@ -331,6 +402,31 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A201EF382F4E4D080079AA91 /* XCLocalSwiftPackageReference "../vmctl-cli" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../vmctl-cli";
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A201EF492F4E589B0079AA91 /* XCRemoteSwiftPackageReference "swift-argument-parser" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-argument-parser.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.7.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A201EF392F4E4D080079AA91 /* VMCtlKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = VMCtlKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = A201EF0B2F4E343A0079AA91 /* Project object */;
 }

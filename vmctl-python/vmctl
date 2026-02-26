@@ -1,0 +1,785 @@
+#!/opt/vfkit/bin/python3
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+# ---- Paths ----
+
+VFKIT_PATHS = ["/opt/vfkit/bin", "/opt/vmnet-helper/bin"]
+VFKIT_HOME = Path.home() / ".vfkit"
+
+
+def resolve_vm_dir(name):
+    """Resolve a VM name to its ~/.vfkit/<dir> path."""
+    direct = VFKIT_HOME / name
+    if direct.is_dir() and (direct / "vm.yaml").exists():
+        return direct
+
+    # Search by vm.name in yaml
+    if VFKIT_HOME.is_dir():
+        for d in VFKIT_HOME.iterdir():
+            cfg_path = d / "vm.yaml"
+            if d.is_dir() and cfg_path.exists():
+                with open(cfg_path) as f:
+                    cfg = yaml.safe_load(f)
+                if cfg.get("vm", {}).get("name", "").lower() == name.lower():
+                    return d
+
+    sys.exit(f"VM '{name}' not found in {VFKIT_HOME}")
+
+
+def vm_paths(vm_dir):
+    """Return all relevant paths for a VM directory."""
+    vm_dir = Path(vm_dir)
+    mac_dir = vm_dir / "mac_addrs"
+    mac_dir.mkdir(exist_ok=True)
+
+    uuid_file = vm_dir / "vm.uuid"
+    if uuid_file.exists():
+        vm_id = uuid_file.read_text().strip()
+    else:
+        vm_id = uuid.uuid4().hex
+        uuid_file.write_text(vm_id + "\n")
+
+    return {
+        "dir": vm_dir,
+        "config": vm_dir / "vm.yaml",
+        "log": vm_dir / "vm.log",
+        "state": vm_dir / "vm.state",
+        "mac_dir": mac_dir,
+        "vm_id": vm_id,
+    }
+
+
+def extend_path():
+    path = os.environ.get("PATH", "")
+    for p in VFKIT_PATHS:
+        if p not in path:
+            path = f"{path}:{p}"
+    os.environ["PATH"] = path
+
+
+# ---- MAC handling ----
+
+def mac_for_interface(paths, ifname):
+    mac_file = paths["mac_dir"] / f"{paths['vm_id']}_{ifname}.mac"
+    if mac_file.exists():
+        return mac_file.read_text().strip()
+
+    raw = uuid.uuid5(uuid.NAMESPACE_DNS, f"{paths['vm_id']}:{ifname}").hex[:10]
+    mac = "02:" + ":".join(raw[i:i+2] for i in range(0, 10, 2))
+    mac_file.write_text(mac + "\n")
+    return mac
+
+
+# ---- IP resolution ----
+
+def normalize_mac(mac):
+    return ":".join(p.lower().zfill(2) for p in mac.split(":"))
+
+
+def strip_leading_zeros_mac(mac):
+    return ":".join(p.lower().lstrip("0") or "0" for p in mac.split(":"))
+
+
+def lookup_ip_for_mac(mac):
+    norm = normalize_mac(mac)
+    stripped = strip_leading_zeros_mac(mac)
+
+    leases = Path("/var/db/dhcpd_leases")
+    if leases.exists():
+        ip = _parse_dhcpd_leases(leases, norm)
+        if ip:
+            return ip
+
+    return _parse_arp_table(stripped)
+
+
+def _parse_dhcpd_leases(path, target_mac):
+    ip = None
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line.startswith("ip_address="):
+            ip = line.split("=", 1)[1]
+        elif line.startswith("hw_address="):
+            hw = line.split("=", 1)[1]
+            if "," in hw:
+                hw = hw.split(",", 1)[1]
+            if normalize_mac(hw) == target_mac and ip:
+                return ip
+        elif line == "}":
+            ip = None
+    return None
+
+
+def _parse_arp_table(stripped_mac):
+    try:
+        out = subprocess.check_output(["arp", "-a"], text=True, stderr=subprocess.DEVNULL)
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[3].lower() == stripped_mac:
+            return parts[1].strip("()")
+    return None
+
+
+# ---- vmnet handling ----
+
+def wait_for_socket(path, timeout=10):
+    elapsed = 0
+    while not os.path.exists(path):
+        time.sleep(0.5)
+        elapsed += 0.5
+        if elapsed >= timeout:
+            raise TimeoutError(f"Timeout waiting for {path}")
+
+
+def start_vmnet(net, paths, log_fh):
+    name = net["name"]
+    mode = net["mode"]
+    socket = f"/tmp/vmnet-{name}-{uuid.uuid4()}"
+    print(f"[{name}] {mode} -> {socket}")
+
+    if mode == "shared":
+        cmd = [
+            "sudo", "vmnet-helper",
+            "--socket", socket,
+            "--operation-mode", "shared",
+            "--start-address", net["start_address"],
+            "--end-address", net["end_address"],
+            "--subnet-mask", net["subnet_mask"],
+        ]
+    elif mode == "bridged":
+        cmd = [
+            "sudo", "vmnet-helper",
+            "--socket", socket,
+            "--operation-mode", "bridged",
+            "--shared-interface", net["interface"],
+        ]
+    else:
+        raise ValueError(f"{name}: invalid mode {mode}")
+
+    proc = subprocess.Popen(cmd, stdout=log_fh, stderr=subprocess.STDOUT)
+    wait_for_socket(socket)
+
+    mac = mac_for_interface(paths, name)
+    print(f"[{name}] mac={mac}")
+    return {"name": name, "socket": socket, "mac": mac, "pid": proc.pid}
+
+
+# ---- State management ----
+
+def save_state(state_file, vfkit_pid, vm_name, networks):
+    state = {
+        "vfkit_pid": vfkit_pid,
+        "vm_name": vm_name,
+        "started_at": datetime.now().isoformat(),
+        "networks": [
+            {"name": n["name"], "socket": n["socket"], "mac": n["mac"], "vmnet_pid": n["pid"]}
+            for n in networks
+        ],
+    }
+    state_file.write_text(json.dumps(state, indent=2) + "\n")
+    return state
+
+
+def load_state(state_file):
+    if not state_file.exists():
+        return None
+    try:
+        return json.loads(state_file.read_text())
+    except (json.JSONDecodeError, KeyError):
+        return None
+
+
+def clear_state(state_file):
+    state_file.unlink(missing_ok=True)
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, ProcessLookupError):
+        return False
+
+
+# ---- Monitor daemon ----
+
+def run_daemon(vm_cfg, nets_cfg, paths, vfkit_cmd, cfg=None):
+    """Daemonize, then start vmnet + vfkit and monitor until exit."""
+
+    # First fork
+    if os.fork() > 0:
+        return  # Parent returns to caller
+
+    os.setsid()
+
+    # Second fork
+    if os.fork() > 0:
+        os._exit(0)
+
+    # Redirect stdio
+    log_fh = paths["log"].open("a")
+    devnull = os.open(os.devnull, os.O_RDWR)
+    os.dup2(devnull, 0)
+    os.dup2(log_fh.fileno(), 1)
+    os.dup2(log_fh.fileno(), 2)
+
+    def log(msg):
+        log_fh.write(f"[daemon] {msg}\n")
+        log_fh.flush()
+
+    vm_name = vm_cfg.get("name", "unnamed")
+    networks = []
+
+    try:
+        # Start vmnet-helpers as children of this daemon
+        for net in nets_cfg:
+            name = net["name"]
+            mode = net["mode"]
+            socket = f"/tmp/vmnet-{name}-{uuid.uuid4()}"
+            log(f"[{name}] {mode} -> {socket}")
+
+            if mode == "shared":
+                cmd = [
+                    "sudo", "vmnet-helper",
+                    "--socket", socket,
+                    "--operation-mode", "shared",
+                    "--start-address", net["start_address"],
+                    "--end-address", net["end_address"],
+                    "--subnet-mask", net["subnet_mask"],
+                ]
+            elif mode == "bridged":
+                cmd = [
+                    "sudo", "vmnet-helper",
+                    "--socket", socket,
+                    "--operation-mode", "bridged",
+                    "--shared-interface", net["interface"],
+                ]
+            else:
+                log(f"{name}: invalid mode {mode}")
+                os._exit(1)
+
+            proc = subprocess.Popen(cmd, stdout=log_fh, stderr=subprocess.STDOUT)
+            wait_for_socket(socket)
+
+            mac = mac_for_interface(paths, name)
+            log(f"[{name}] mac={mac}")
+            networks.append({"name": name, "socket": socket, "mac": mac, "pid": proc.pid, "proc": proc})
+
+        # Build final vfkit command with extra disks and network devices
+        full_cmd = list(vfkit_cmd)
+
+        # Attach extra disks from config
+        extra_disks = cfg.get("extra_disks", []) if cfg else []
+        for d in extra_disks:
+            dpath = Path(d["path"])
+            if not dpath.is_absolute():
+                dpath = paths["dir"] / dpath
+            full_cmd += ["--device", f"virtio-blk,path={dpath}"]
+
+        for net in networks:
+            full_cmd += ["--device", f"virtio-net,unixSocketPath={net['socket']},mac={net['mac']}"]
+
+        # Start vfkit
+        log(f"Starting vfkit: {' '.join(full_cmd)}")
+        vfkit_proc = subprocess.Popen(full_cmd, stdout=log_fh, stderr=subprocess.STDOUT)
+
+        time.sleep(1)
+        if vfkit_proc.poll() is not None:
+            log(f"vfkit exited immediately with code {vfkit_proc.returncode}")
+            for n in networks:
+                n["proc"].terminate()
+            os._exit(1)
+
+        # Write state so vmctl.py knows we're up
+        save_state(paths["state"], vfkit_proc.pid, vm_name, networks)
+        log(f"Monitoring vfkit PID {vfkit_proc.pid}")
+
+        # Wait for vfkit to exit
+        vfkit_proc.wait()
+        log(f"vfkit (PID {vfkit_proc.pid}) exited with code {vfkit_proc.returncode}")
+
+    except Exception as e:
+        log(f"Daemon error: {e}")
+
+    finally:
+        log("Cleaning up vmnet helpers")
+        for n in networks:
+            try:
+                n["proc"].terminate()
+                log(f"Sent SIGTERM to vmnet-helper PID {n['pid']}")
+            except (OSError, ProcessLookupError):
+                log(f"vmnet-helper PID {n['pid']} already gone")
+
+        clear_state(paths["state"])
+        log("State cleared, daemon exiting")
+        log_fh.close()
+
+    os._exit(0)
+
+
+# ---- Commands ----
+
+def parse_size(s):
+    """Parse a size string like '16G', '512M', '2T' into MiB."""
+    s = s.strip()
+    units = {"M": 1, "G": 1024, "T": 1024 * 1024}
+    if s[-1].upper() in units:
+        return int(float(s[:-1]) * units[s[-1].upper()])
+    return int(s)  # Assume MiB if no suffix
+
+
+def parse_size_bytes(s):
+    """Parse a size string into bytes."""
+    return parse_size(s) * 1024 * 1024
+
+
+def parse_network(spec):
+    """Parse a network spec string into a dict.
+
+    Formats:
+      name=eth0,mode=shared,start=10.0.4.10,end=10.0.4.200,mask=255.255.255.0
+      name=eth1,mode=bridged,interface=en0
+    """
+    parts = {}
+    for item in spec.split(","):
+        if "=" not in item:
+            raise ValueError(f"Invalid network spec '{item}', expected key=value")
+        k, v = item.split("=", 1)
+        parts[k.strip()] = v.strip()
+
+    if "name" not in parts:
+        raise ValueError("Network spec requires 'name' key")
+    if "mode" not in parts:
+        raise ValueError("Network spec requires 'mode' key")
+
+    mode = parts["mode"]
+    net = {"name": parts["name"], "mode": mode}
+
+    if mode == "shared":
+        for key, yaml_key in [("start", "start_address"), ("end", "end_address"), ("mask", "subnet_mask")]:
+            if key not in parts:
+                raise ValueError(f"Shared network requires '{key}' key")
+            net[yaml_key] = parts[key]
+    elif mode == "bridged":
+        if "interface" not in parts:
+            raise ValueError("Bridged network requires 'interface' key")
+        net["interface"] = parts["interface"]
+    else:
+        raise ValueError(f"Unknown network mode: {mode}")
+
+    return net
+
+
+def create_sparse_image(path, size_bytes):
+    """Create a sparse raw disk image."""
+    with open(path, "wb") as f:
+        f.truncate(size_bytes)
+
+
+def cmd_create(args):
+    vm_name = args.name
+    vm_dir = VFKIT_HOME / vm_name
+
+    if vm_dir.exists():
+        sys.exit(f"VM '{vm_name}' already exists at {vm_dir}")
+
+    # Parse memory
+    memory_mb = parse_size(args.memory)
+
+    # Parse root disk size
+    root_bytes = parse_size_bytes(args.disk)
+
+    # Parse networks
+    networks = []
+    if args.network:
+        for spec in args.network:
+            networks.append(parse_network(spec))
+    else:
+        # Default: shared network
+        networks.append({
+            "name": "eth0",
+            "mode": "shared",
+            "start_address": "10.0.4.10",
+            "end_address": "10.0.4.200",
+            "subnet_mask": "255.255.255.0",
+        })
+
+    # Parse extra disks
+    extra_disks = []
+    if args.extra_disk:
+        for spec in args.extra_disk:
+            if ":" not in spec:
+                raise ValueError(f"Extra disk format: name:size (e.g. data:100G), got '{spec}'")
+            dname, dsize = spec.split(":", 1)
+            extra_disks.append({"name": dname.strip(), "size": dsize.strip()})
+
+    # Create directory structure
+    print(f"Creating VM '{vm_name}' at {vm_dir}")
+    vm_dir.mkdir(parents=True)
+    (vm_dir / "mac_addrs").mkdir()
+
+    # Generate UUID
+    vm_id = uuid.uuid4().hex
+    (vm_dir / "vm.uuid").write_text(vm_id + "\n")
+
+    # Create root disk
+    root_img = vm_dir / "vfkit.img"
+    print(f"  Root disk: {root_img} ({args.disk})")
+    create_sparse_image(root_img, root_bytes)
+
+    # Build vm.yaml
+    vm_cfg = {
+        "vm": {
+            "name": vm_name,
+            "cpus": args.cpus,
+            "memory_mb": memory_mb,
+            "disk": "vfkit.img",
+            "efi_store": "efi-variable-store",
+        },
+        "networks": networks,
+    }
+
+    # Create extra disks and add to config
+    if extra_disks:
+        vm_cfg["extra_disks"] = []
+        for d in extra_disks:
+            img_name = f"{d['name']}.img"
+            img_path = vm_dir / img_name
+            d_bytes = parse_size_bytes(d["size"])
+            print(f"  Extra disk: {img_path} ({d['size']})")
+            create_sparse_image(img_path, d_bytes)
+            vm_cfg["extra_disks"].append({"name": d["name"], "path": img_name})
+
+    # Write vm.yaml
+    cfg_path = vm_dir / "vm.yaml"
+    with open(cfg_path, "w") as f:
+        yaml.dump(vm_cfg, f, default_flow_style=False, sort_keys=False)
+
+    # Generate MAC addresses for each network
+    paths = vm_paths(vm_dir)
+    for net in networks:
+        mac = mac_for_interface(paths, net["name"])
+        print(f"  Network {net['name']}: mac={mac}")
+
+    print(f"\nVM '{vm_name}' created. Start with: vmctl.py start {vm_name}")
+
+
+def cmd_start(args):
+    extend_path()
+    vm_dir = resolve_vm_dir(args.name)
+    paths = vm_paths(vm_dir)
+
+    state = load_state(paths["state"])
+    if state and pid_alive(state.get("vfkit_pid", 0)):
+        sys.exit(f"VM '{state['vm_name']}' is already running (PID {state['vfkit_pid']})")
+
+    # Clear any stale state
+    clear_state(paths["state"])
+
+    with open(paths["config"]) as f:
+        cfg = yaml.safe_load(f)
+
+    vm_cfg = cfg["vm"]
+    vm_name = vm_cfg.get("name", vm_dir.name)
+    nets_cfg = cfg["networks"]
+
+    log_fh = paths["log"].open("a")
+    log_fh.write(f"\n=== VM Start {datetime.now()} ===\n")
+    log_fh.flush()
+    log_fh.close()
+
+    # Resolve relative paths against VM directory
+    disk = Path(vm_cfg["disk"])
+    if not disk.is_absolute():
+        disk = vm_dir / disk
+    efi_store = Path(vm_cfg["efi_store"])
+    if not efi_store.is_absolute():
+        efi_store = vm_dir / efi_store
+
+    # Build base vfkit command (daemon adds network devices)
+    vfkit_cmd = [
+        "vfkit",
+        "--cpus", str(vm_cfg["cpus"]),
+        "--memory", str(vm_cfg["memory_mb"]),
+        "--bootloader", f"efi,variable-store={efi_store},create",
+        "--device", f"virtio-blk,path={disk}",
+        "--device", "virtio-rng",
+        "--device", "virtio-vsock,port=5000,socketURL=/tmp/Gentoo-socket.sock,listen",
+    ]
+
+    if args.iso:
+        vfkit_cmd += ["--device", f"usb-mass-storage,path={args.iso},readonly"]
+
+    if args.gui:
+        vfkit_cmd += [
+            "--gui",
+            "--device", "virtio-gpu,width=800,height=600",
+            "--device", "virtio-input,keyboard",
+            "--device", "virtio-input,pointing",
+        ]
+
+    print(f"Starting {vm_name}...")
+
+    # Fork the daemon — it starts vmnet + vfkit and writes state on success
+    run_daemon(vm_cfg, nets_cfg, paths, vfkit_cmd, cfg=cfg)
+
+    # Wait for state file to confirm startup
+    deadline = time.time() + 15
+    state = None
+    while time.time() < deadline:
+        state = load_state(paths["state"])
+        if state and state.get("vfkit_pid"):
+            break
+        time.sleep(0.5)
+
+    if not state or not state.get("vfkit_pid"):
+        sys.exit(f"VM failed to start within 15s — check {paths['log']}")
+
+    print(f"{vm_name} started (PID {state['vfkit_pid']})")
+    for net in state.get("networks", []):
+        print(f"  {net['name']}: mac={net['mac']}")
+
+
+def cmd_stop(args):
+    vm_dir = resolve_vm_dir(args.name)
+    paths = vm_paths(vm_dir)
+    state = load_state(paths["state"])
+
+    if not state:
+        sys.exit(f"No state found for '{args.name}' — is it running?")
+
+    vfkit_pid = state["vfkit_pid"]
+    vm_name = state["vm_name"]
+
+    if not pid_alive(vfkit_pid):
+        print(f"{vm_name} (PID {vfkit_pid}) is not running, cleaning up stale state")
+        clear_state(paths["state"])
+        return
+
+    print(f"Stopping {vm_name} (PID {vfkit_pid})...")
+    os.kill(vfkit_pid, signal.SIGTERM)
+
+    deadline = time.time() + 15
+    while pid_alive(vfkit_pid) and time.time() < deadline:
+        time.sleep(0.5)
+
+    if pid_alive(vfkit_pid):
+        print("vfkit did not exit gracefully, sending SIGKILL")
+        os.kill(vfkit_pid, signal.SIGKILL)
+
+    time.sleep(1)
+
+    state = load_state(paths["state"])
+    if state:
+        for net in state.get("networks", []):
+            pid = net.get("vmnet_pid")
+            if pid and pid_alive(pid):
+                print(f"Stopping vmnet-helper {net['name']} (PID {pid})")
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+        clear_state(paths["state"])
+
+    print(f"{vm_name} stopped")
+
+
+def cmd_status(args):
+    vm_dir = resolve_vm_dir(args.name)
+    paths = vm_paths(vm_dir)
+    state = load_state(paths["state"])
+
+    if not state:
+        print("Status:  stopped")
+        return
+
+    vfkit_pid = state["vfkit_pid"]
+    vm_name = state["vm_name"]
+
+    if not pid_alive(vfkit_pid):
+        print(f"Status:  stopped (stale state for '{vm_name}', PID {vfkit_pid})")
+        if args.clean:
+            clear_state(paths["state"])
+            print("Stale state cleared")
+        return
+
+    print(f"Status:  running")
+    print(f"Name:    {vm_name}")
+    print(f"PID:     {vfkit_pid}")
+    print(f"Started: {state.get('started_at', 'unknown')}")
+
+    for net in state.get("networks", []):
+        mac = net["mac"]
+        vmnet_pid = net.get("vmnet_pid")
+        vmnet_status = "running" if vmnet_pid and pid_alive(vmnet_pid) else "dead"
+        ip = lookup_ip_for_mac(mac) or "unknown"
+
+        print(f"  {net['name']}:")
+        print(f"    MAC:    {mac}")
+        print(f"    IP:     {ip}")
+        print(f"    vmnet:  PID {vmnet_pid} ({vmnet_status})")
+
+
+def cmd_list(args):
+    if not VFKIT_HOME.is_dir():
+        sys.exit(f"{VFKIT_HOME} does not exist")
+
+    vms = []
+    seen = set()
+    for vm_dir in sorted(VFKIT_HOME.iterdir()):
+        cfg_path = vm_dir / "vm.yaml"
+        if not vm_dir.is_dir() or not cfg_path.exists():
+            continue
+
+        real = vm_dir.resolve()
+        if real in seen:
+            continue
+        seen.add(real)
+
+        with open(cfg_path) as f:
+            cfg = yaml.safe_load(f)
+
+        vm_cfg = cfg.get("vm", {})
+        vm_name = vm_cfg.get("name", vm_dir.name)
+
+        macs = {}
+        mac_dir = vm_dir / "mac_addrs"
+        if mac_dir.is_dir():
+            for mac_file in mac_dir.glob("*.mac"):
+                ifname = mac_file.stem.split("_", 1)[-1] if "_" in mac_file.stem else mac_file.stem
+                macs[ifname] = mac_file.read_text().strip()
+
+        state_path = vm_dir / "vm.state"
+        status = "stopped"
+        pid = None
+        started_at = None
+        ips = {}
+
+        if state_path.exists():
+            try:
+                state = json.loads(state_path.read_text())
+                vfkit_pid = state.get("vfkit_pid", 0)
+                if pid_alive(vfkit_pid):
+                    status = "running"
+                    pid = vfkit_pid
+                    started_at = state.get("started_at")
+                    for net in state.get("networks", []):
+                        ip = lookup_ip_for_mac(net["mac"])
+                        if ip:
+                            ips[net["name"]] = ip
+            except (json.JSONDecodeError, KeyError):
+                pass
+
+        entry = {
+            "name": vm_name,
+            "dir": str(vm_dir),
+            "status": status,
+            "pid": pid,
+            "started_at": started_at,
+            "cpus": vm_cfg.get("cpus"),
+            "memory_mb": vm_cfg.get("memory_mb"),
+            "interfaces": {
+                ifname: {"mac": mac, "ip": ips.get(ifname)}
+                for ifname, mac in macs.items()
+            },
+        }
+        vms.append(entry)
+
+    if not vms:
+        print("No VMs found in ~/.vfkit")
+        return
+
+    if args.json:
+        print(json.dumps(vms, indent=2))
+        return
+
+    hdr = f"{'NAME':<20} {'STATUS':<10} {'PID':<8} {'CPUS':<6} {'MEM MB':<8} {'INTERFACE':<10} {'MAC':<20} {'IP'}"
+    print(hdr)
+    print("─" * len(hdr))
+
+    for vm in vms:
+        ifaces = vm["interfaces"]
+        first = True
+        if ifaces:
+            for ifname, info in ifaces.items():
+                if first:
+                    print(
+                        f"{vm['name']:<20} {vm['status']:<10} {str(vm['pid'] or ''):<8} "
+                        f"{str(vm['cpus'] or ''):<6} {str(vm['memory_mb'] or ''):<8} "
+                        f"{ifname:<10} {info['mac']:<20} {info.get('ip') or ''}"
+                    )
+                    first = False
+                else:
+                    print(f"{'':<20} {'':<10} {'':<8} {'':<6} {'':<8} {ifname:<10} {info['mac']:<20} {info.get('ip') or ''}")
+        else:
+            print(
+                f"{vm['name']:<20} {vm['status']:<10} {str(vm['pid'] or ''):<8} "
+                f"{str(vm['cpus'] or ''):<6} {str(vm['memory_mb'] or ''):<8}"
+            )
+
+
+# ---- Main ----
+
+def main():
+    parser = argparse.ArgumentParser(prog="vmctl", description="vfkit VM lifecycle manager")
+    sub = parser.add_subparsers(dest="command")
+
+    p_start = sub.add_parser("start", help="Start a VM")
+    p_start.add_argument("name", help="VM name (directory or vm.name in yaml)")
+    p_start.add_argument("--iso", help="Attach ISO image")
+    p_start.add_argument("--gui", action="store_true", help="Enable GUI display")
+
+    p_stop = sub.add_parser("stop", help="Stop a VM")
+    p_stop.add_argument("name", help="VM name")
+
+    p_status = sub.add_parser("status", help="Show VM status")
+    p_status.add_argument("name", help="VM name")
+    p_status.add_argument("--clean", action="store_true", help="Clear stale state if VM is not running")
+
+    p_list = sub.add_parser("list", help="List all known VMs")
+    p_list.add_argument("--json", action="store_true", help="Output as JSON")
+
+    p_create = sub.add_parser("create", help="Create a new VM")
+    p_create.add_argument("name", help="VM name")
+    p_create.add_argument("--cpus", type=int, default=4, help="Number of vCPUs (default: 4)")
+    p_create.add_argument("--memory", default="4G", help="Memory size, e.g. 4G, 512M (default: 4G)")
+    p_create.add_argument("--disk", default="64G", help="Root disk size, e.g. 64G, 32G (default: 64G)")
+    p_create.add_argument("--network", action="append", metavar="SPEC",
+                          help="Network spec: name=eth0,mode=shared,start=x,end=y,mask=z or "
+                               "name=eth0,mode=bridged,interface=en0 (repeatable, default: shared NAT)")
+    p_create.add_argument("--extra-disk", action="append", metavar="NAME:SIZE",
+                          help="Additional disk as name:size, e.g. data:100G (repeatable)")
+
+    args = parser.parse_args()
+
+    if args.command == "start":
+        cmd_start(args)
+    elif args.command == "stop":
+        cmd_stop(args)
+    elif args.command == "status":
+        cmd_status(args)
+    elif args.command == "list":
+        cmd_list(args)
+    elif args.command == "create":
+        cmd_create(args)
+    else:
+        parser.print_help()
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
