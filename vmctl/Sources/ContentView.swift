@@ -50,12 +50,32 @@ class VMManager: ObservableObject {
             lastError = "Stop failed: \(error.localizedDescription)"
         }
     }
+
+    func delete(_ name: String) async {
+        actionInProgress = name
+        lastError = nil
+        defer { actionInProgress = nil }
+        do {
+            if let vm = vms.first(where: { $0.name == name }), vm.isRunning {
+                try vmctl.stop(name: name)
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+            let dir = try vmctl.resolveVMDir(name)
+            try FileManager.default.removeItem(at: dir)
+            if selectedVM == name { selectedVM = nil }
+            await refresh()
+        } catch {
+            lastError = "Delete failed: \(error.localizedDescription)"
+        }
+    }
 }
 
 // MARK: - Views
 
 struct SidebarView: View {
     @ObservedObject var manager: VMManager
+    @State private var vmToDelete: String?
+    @State private var showDeleteConfirm = false
 
     var body: some View {
         List(manager.vms, selection: $manager.selectedVM) { vm in
@@ -68,8 +88,38 @@ struct SidebarView: View {
             }
             .tag(vm.name)
             .padding(.vertical, 4)
+            .contextMenu {
+                if vm.isRunning {
+                    Button {
+                        Task { await manager.stop(vm.name) }
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                    }
+                } else {
+                    Button {
+                        Task { await manager.start(vm.name, gui: true) }
+                    } label: {
+                        Label("Start", systemImage: "play.fill")
+                    }
+                }
+                Divider()
+                Button(role: .destructive) {
+                    vmToDelete = vm.name
+                    showDeleteConfirm = true
+                } label: {
+                    Label("Delete…", systemImage: "trash")
+                }
+            }
         }
         .listStyle(.sidebar)
+        .alert("Delete VM", isPresented: $showDeleteConfirm, presenting: vmToDelete) { name in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                Task { await manager.delete(name) }
+            }
+        } message: { name in
+            Text("Are you sure you want to delete \"\(name)\"? This will permanently remove the VM directory and all disk images. This cannot be undone.")
+        }
     }
 }
 

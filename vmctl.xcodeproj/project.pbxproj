@@ -24,6 +24,7 @@
 
 /* Begin PBXFileReference section */
 		A201EF132F4E343A0079AA91 /* vmctl.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = vmctl.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A2D071332F50B7CC000E879B /* vmctl.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = vmctl.xcodeproj; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -74,6 +75,11 @@
 			children = (
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		A2D071342F50B7CC000E879B /* Products */ = {
+			isa = PBXGroup;
+			name = Products;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -134,6 +140,12 @@
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A201EF142F4E343A0079AA91 /* Products */;
 			projectDirPath = "";
+			projectReferences = (
+				{
+					ProductGroup = A2D071342F50B7CC000E879B /* Products */;
+					ProjectRef = A2D071332F50B7CC000E879B /* vmctl.xcodeproj */;
+				},
+			);
 			projectRoot = "";
 			targets = (
 				A201EF122F4E343A0079AA91 /* vmctl */,
