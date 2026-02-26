@@ -1,7 +1,7 @@
 import SwiftUI
 import Combine
 import UniformTypeIdentifiers
-import VMCtlKit
+//import VMCtlKit
 
 // MARK: - ViewModel
 
@@ -476,6 +476,8 @@ struct EmptyDetailView: View {
 struct ContentView: View {
     @StateObject private var manager = VMManager()
     @State private var autoRefreshTask: Task<Void, Never>?
+    @State private var missingDeps: [String] = []
+    @State private var showMissingAlert = false
 
     var body: some View {
         NavigationSplitView {
@@ -502,12 +504,22 @@ struct ContentView: View {
         }
         .frame(minWidth: 750, minHeight: 450)
         .task {
+            missingDeps = VMCtl.resolveDependencies()
+            if !missingDeps.isEmpty {
+                showMissingAlert = true
+            }
             await manager.refresh()
             if manager.selectedVM == nil {
                 manager.selectedVM = manager.vms.first?.name
             }
         }
         .onAppear { startAutoRefresh() }
+        .onDisappear { autoRefreshTask?.cancel() }
+        .alert("Missing Dependencies", isPresented: $showMissingAlert) {
+            Button("OK") {}
+        } message: {
+            Text("The following binaries were not found:\n\n" + missingDeps.joined(separator: "\n") + "\n\nVM start will fail until these are installed.")
+        }
         .onDisappear { autoRefreshTask?.cancel() }
         .overlay(alignment: .bottom) {
             if let err = manager.lastError {
