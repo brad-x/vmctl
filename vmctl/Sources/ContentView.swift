@@ -490,15 +490,18 @@ struct CreateVMView: View {
     @State private var memoryUnit = "GB"
     @State private var disk = "64"
     @State private var diskUnit = "GB"
-    @State private var networks: [NetworkConfig] = [NetworkSpec.defaultShared]
+    @State private var networks: [NetworkConfig] = []
     @State private var isCreating = false
     @State private var errorMessage: String?
+
+    private var nextIfName: String { "eth\(networks.count)" }
 
     private var isValid: Bool {
         !name.trimmingCharacters(in: .whitespaces).isEmpty
             && Int(cpus) != nil && Int(cpus)! > 0
             && Int(memory) != nil && Int(memory)! > 0
             && Int(disk) != nil && Int(disk)! > 0
+            && !networks.isEmpty
     }
 
     private func filterNumeric(_ value: inout String) {
@@ -567,28 +570,120 @@ struct CreateVMView: View {
                 }
 
                 Section("Network") {
+                    if networks.isEmpty {
+                        Text("No interfaces configured")
+                            .foregroundColor(.secondary)
+                            .font(.system(size: 12))
+                    }
                     ForEach(Array(networks.enumerated()), id: \.offset) { idx, net in
-                        HStack {
-                            Text(net.name)
-                                .font(.system(size: 12, design: .monospaced))
-                            Text("(\(net.mode))")
-                                .font(.system(size: 11))
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            if networks.count > 1 {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(net.name)
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                Spacer()
                                 Button(role: .destructive) {
                                     networks.remove(at: idx)
+                                    // Re-index names
+                                    for i in networks.indices {
+                                        networks[i].name = "eth\(i)"
+                                    }
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
                                         .foregroundColor(.secondary)
                                 }
                                 .buttonStyle(.plain)
                             }
+
+                            Picker("Mode", selection: Binding(
+                                get: { networks[idx].mode },
+                                set: { newMode in
+                                    networks[idx].mode = newMode
+                                    // Reset fields on mode change
+                                    if newMode == "shared" {
+                                        networks[idx].start_address = "10.0.4.10"
+                                        networks[idx].end_address = "10.0.4.200"
+                                        networks[idx].subnet_mask = "255.255.255.0"
+                                        networks[idx].interface = nil
+                                    } else {
+                                        networks[idx].start_address = nil
+                                        networks[idx].end_address = nil
+                                        networks[idx].subnet_mask = nil
+                                        networks[idx].interface = ""
+                                    }
+                                }
+                            )) {
+                                Text("Shared (NAT)").tag("shared")
+                                Text("Bridged").tag("bridged")
+                            }
+                            .pickerStyle(.segmented)
+
+                            if net.mode == "shared" {
+                                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                                    GridRow {
+                                        Text("Start IP")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                            .frame(width: 70, alignment: .trailing)
+                                        TextField("10.0.4.10", text: Binding(
+                                            get: { networks[idx].start_address ?? "" },
+                                            set: { networks[idx].start_address = $0 }
+                                        ))
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11, design: .monospaced))
+                                    }
+                                    GridRow {
+                                        Text("End IP")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                            .frame(width: 70, alignment: .trailing)
+                                        TextField("10.0.4.200", text: Binding(
+                                            get: { networks[idx].end_address ?? "" },
+                                            set: { networks[idx].end_address = $0 }
+                                        ))
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11, design: .monospaced))
+                                    }
+                                    GridRow {
+                                        Text("Mask")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                            .frame(width: 70, alignment: .trailing)
+                                        TextField("255.255.255.0", text: Binding(
+                                            get: { networks[idx].subnet_mask ?? "" },
+                                            set: { networks[idx].subnet_mask = $0 }
+                                        ))
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11, design: .monospaced))
+                                    }
+                                }
+                            } else {
+                                HStack {
+                                    Text("Interface")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.secondary)
+                                    TextField("Default: en0", text: Binding(
+                                        get: { networks[idx].interface ?? "" },
+                                        set: { networks[idx].interface = $0 }
+                                    ))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 11, design: .monospaced))
+                                }
+                            }
                         }
+                        .padding(.vertical, 4)
                     }
-                    Text("Default: shared NAT (10.0.4.0/24)")
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
+
+                    Button {
+                        networks.append(NetworkConfig(
+                            name: nextIfName,
+                            mode: "shared",
+                            start_address: "10.0.4.10",
+                            end_address: "10.0.4.200",
+                            subnet_mask: "255.255.255.0"
+                        ))
+                    } label: {
+                        Label("Add Interface", systemImage: "plus.circle")
+                    }
                 }
 
                 if let err = errorMessage {
@@ -628,7 +723,7 @@ struct CreateVMView: View {
             }
             .padding()
         }
-        .frame(width: 420, height: 400)
+        .frame(width: 420, height: 520)
     }
 
     private func createVM() {
@@ -640,13 +735,21 @@ struct CreateVMView: View {
         let memStr = "\(memory)\(memoryUnit == "GB" ? "G" : "M")"
         let diskStr = "\(disk)\(diskUnit == "TB" ? "T" : "G")"
 
+        let resolvedNetworks = networks.map { net -> NetworkConfig in
+            var n = net
+            if n.mode == "bridged" && (n.interface ?? "").isEmpty {
+                n.interface = "en0"
+            }
+            return n
+        }
+
         do {
             try VMCtl().create(
                 name: trimmedName,
                 cpus: cpuCount,
                 memory: memStr,
                 disk: diskStr,
-                networks: networks
+                networks: resolvedNetworks
             )
             Task {
                 await manager.refresh()
