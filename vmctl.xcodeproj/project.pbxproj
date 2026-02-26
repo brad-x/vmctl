@@ -7,10 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		6ABF418F2F4F9C09007C1E20 /* vmctl in Resources */ = {isa = PBXBuildFile; fileRef = 6ABF418E2F4F9C09007C1E20 /* vmctl */; };
-		6ABF41922F4F9D87007C1E20 /* vmctl-cli in Resources */ = {isa = PBXBuildFile; fileRef = 6ABF41912F4F9D87007C1E20 /* vmctl-cli */; };
-		6ABF41932F4F9D9D007C1E20 /* vmctl-cli in CopyFiles */ = {isa = PBXBuildFile; fileRef = 6ABF41912F4F9D87007C1E20 /* vmctl-cli */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
-		A201EF3A2F4E4D080079AA91 /* VMCtlKit in Frameworks */ = {isa = PBXBuildFile; productRef = A201EF392F4E4D080079AA91 /* VMCtlKit */; };
+		A2E29FC82F5095B000BD4070 /* Yams in Frameworks */ = {isa = PBXBuildFile; productRef = A2E29FC72F5095B000BD4070 /* Yams */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -20,15 +17,12 @@
 			dstPath = "";
 			dstSubfolderSpec = 6;
 			files = (
-				6ABF41932F4F9D9D007C1E20 /* vmctl-cli in CopyFiles */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		6ABF418E2F4F9C09007C1E20 /* vmctl */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; name = vmctl; path = "../vmctl-cli/.build/arm64-apple-macosx/release/vmctl"; sourceTree = SOURCE_ROOT; };
-		6ABF41912F4F9D87007C1E20 /* vmctl-cli */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; name = "vmctl-cli"; path = "../vmctl-cli/.build/arm64-apple-macosx/release/vmctl-cli"; sourceTree = SOURCE_ROOT; };
 		A201EF132F4E343A0079AA91 /* vmctl.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = vmctl.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -50,7 +44,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A201EF3A2F4E4D080079AA91 /* VMCtlKit in Frameworks */,
+				A2E29FC82F5095B000BD4070 /* Yams in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -60,8 +54,6 @@
 		A201EF0A2F4E343A0079AA91 = {
 			isa = PBXGroup;
 			children = (
-				6ABF41912F4F9D87007C1E20 /* vmctl-cli */,
-				6ABF418E2F4F9C09007C1E20 /* vmctl */,
 				A201EF152F4E343A0079AA91 /* vmctl */,
 				A201EF402F4E57BF0079AA91 /* vmctl-cli */,
 				A201EF462F4E583F0079AA91 /* Frameworks */,
@@ -105,7 +97,7 @@
 			);
 			name = vmctl;
 			packageProductDependencies = (
-				A201EF392F4E4D080079AA91 /* VMCtlKit */,
+				A2E29FC72F5095B000BD4070 /* Yams */,
 			);
 			productName = vmctl;
 			productReference = A201EF132F4E343A0079AA91 /* vmctl.app */;
@@ -136,8 +128,8 @@
 			mainGroup = A201EF0A2F4E343A0079AA91;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				A201EF382F4E4D080079AA91 /* XCLocalSwiftPackageReference "../vmctl-cli" */,
 				A201EF492F4E589B0079AA91 /* XCRemoteSwiftPackageReference "swift-argument-parser" */,
+				A2E29FC62F5095B000BD4070 /* XCRemoteSwiftPackageReference "Yams" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A201EF142F4E343A0079AA91 /* Products */;
@@ -154,8 +146,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				6ABF41922F4F9D87007C1E20 /* vmctl-cli in Resources */,
-				6ABF418F2F4F9C09007C1E20 /* vmctl in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -403,13 +393,6 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCLocalSwiftPackageReference section */
-		A201EF382F4E4D080079AA91 /* XCLocalSwiftPackageReference "../vmctl-cli" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = "../vmctl-cli";
-		};
-/* End XCLocalSwiftPackageReference section */
-
 /* Begin XCRemoteSwiftPackageReference section */
 		A201EF492F4E589B0079AA91 /* XCRemoteSwiftPackageReference "swift-argument-parser" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -419,12 +402,21 @@
 				minimumVersion = 1.7.0;
 			};
 		};
+		A2E29FC62F5095B000BD4070 /* XCRemoteSwiftPackageReference "Yams" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/jpsim/Yams.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 6.2.1;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		A201EF392F4E4D080079AA91 /* VMCtlKit */ = {
+		A2E29FC72F5095B000BD4070 /* Yams */ = {
 			isa = XCSwiftPackageProductDependency;
-			productName = VMCtlKit;
+			package = A2E29FC62F5095B000BD4070 /* XCRemoteSwiftPackageReference "Yams" */;
+			productName = Yams;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -1,5 +1,5 @@
 {
-  "originHash" : "c409799c652a73315668fbf56bb320c1122df9ab67997f14c1a047cc5f772c76",
+  "originHash" : "e2f1d4adaa0a60847a6e3c8510d4f43623962f04cc40740f39592e24b93dc4dd",
   "pins" : [
     {
       "identity" : "swift-argument-parser",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jpsim/Yams.git",
       "state" : {
-        "revision" : "3d6871d5b4a5cd519adf233fbb576e0a2af71c17",
-        "version" : "5.4.0"
+        "revision" : "deaf82e867fa2cbd3cd865978b079bfcf384ac28",
+        "version" : "6.2.1"
       }
     }
   ],
