@@ -25,7 +25,21 @@
 /* Begin PBXFileReference section */
 		A201EF132F4E343A0079AA91 /* vmctl.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = vmctl.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A2D071332F50B7CC000E879B /* vmctl.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = vmctl.xcodeproj; sourceTree = "<group>"; };
+		A2D07AAB2F50B920000E879B /* Yams.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = Yams.xcodeproj; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet section */
+		A2D081172F50B9AE000E879B /* Exceptions for "vmctl-cli" folder in "Copy Files" phase from "vmctl" target */ = {
+			isa = PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet;
+			attributesByRelativePath = {
+				".build/apple/Products/Release/vmctl-cli" = (CodeSignOnCopy, );
+			};
+			buildPhase = 6ABF418A2F4F974B007C1E20 /* CopyFiles */;
+			membershipExceptions = (
+				".build/apple/Products/Release/vmctl-cli",
+			);
+		};
+/* End PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A201EF152F4E343A0079AA91 /* vmctl */ = {
@@ -35,6 +49,9 @@
 		};
 		A201EF402F4E57BF0079AA91 /* vmctl-cli */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A2D081172F50B9AE000E879B /* Exceptions for "vmctl-cli" folder in "Copy Files" phase from "vmctl" target */,
+			);
 			path = "vmctl-cli";
 			sourceTree = "<group>";
 		};
@@ -79,6 +96,13 @@
 		};
 		A2D071342F50B7CC000E879B /* Products */ = {
 			isa = PBXGroup;
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A2D07AAD2F50B920000E879B /* Products */ = {
+			isa = PBXGroup;
+			children = (
+			);
 			name = Products;
 			sourceTree = "<group>";
 		};
@@ -144,6 +168,10 @@
 				{
 					ProductGroup = A2D071342F50B7CC000E879B /* Products */;
 					ProjectRef = A2D071332F50B7CC000E879B /* vmctl.xcodeproj */;
+				},
+				{
+					ProductGroup = A2D07AAD2F50B920000E879B /* Products */;
+					ProjectRef = A2D07AAB2F50B920000E879B /* Yams.xcodeproj */;
 				},
 			);
 			projectRoot = "";
