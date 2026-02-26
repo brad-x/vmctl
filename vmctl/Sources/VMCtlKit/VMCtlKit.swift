@@ -197,8 +197,6 @@ extension StringProtocol {
     }
 }
 
-
-
 // MARK: - VMCtl
 
 public class VMCtl {
@@ -206,17 +204,20 @@ public class VMCtl {
         let home = ProcessInfo.processInfo.environment["HOME"] ?? "/Users/\(NSUserName())"
         return URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".vfkit")
     }
-    public static let vfkitBin = "/usr/local/bin/vfkit"
 
-    /// Resolved path to vmnet-helper, found via `brew list`
+    /// Resolved path to vfkit, found via known paths or `brew list`
+    public private(set) static var vfkitBin: String?
+
+    /// Resolved path to vmnet-helper, found via known paths or `brew list`
     public private(set) static var vmnetHelperBin: String?
 
     /// Check for required binaries. Returns list of missing ones (empty = all good).
     public static func resolveDependencies() -> [String] {
         var missing: [String] = []
 
-        if !FileManager.default.isExecutableFile(atPath: vfkitBin) {
-            missing.append("vfkit (expected at \(vfkitBin))")
+        vfkitBin = findVfkit()
+        if vfkitBin == nil {
+            missing.append("vfkit (install via: brew install vfkit)")
         }
 
         vmnetHelperBin = findVmnetHelper()
@@ -227,17 +228,40 @@ public class VMCtl {
         return missing
     }
 
-    private static func findVmnetHelper() -> String? {
-        // Check common paths first
+    private static func findVfkit() -> String? {
         let knownPaths = [
-            "/opt/vmnet-helper/bin/vmnet-helper",
-            "/usr/local/bin/vmnet-helper",
+            "/usr/local/bin/vfkit",
+            "/opt/homebrew/bin/vfkit",
+            "/opt/vfkit/bin/vfkit",
         ]
         for p in knownPaths {
             if FileManager.default.isExecutableFile(atPath: p) { return p }
         }
 
-        // Fall back to brew list
+        guard let output = try? shellOutput(["/usr/local/bin/brew", "list", "vfkit"]) else {
+            return nil
+        }
+        for line in output.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasSuffix("/vfkit") {
+                if FileManager.default.isExecutableFile(atPath: trimmed) {
+                    return trimmed
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func findVmnetHelper() -> String? {
+        let knownPaths = [
+            "/opt/vmnet-helper/bin/vmnet-helper",
+            "/usr/local/bin/vmnet-helper",
+            "/opt/homebrew/bin/vmnet-helper",
+        ]
+        for p in knownPaths {
+            if FileManager.default.isExecutableFile(atPath: p) { return p }
+        }
+
         guard let output = try? shellOutput(["/usr/local/bin/brew", "list", "vmnet-helper"]) else {
             return nil
         }
@@ -444,8 +468,10 @@ public class VMCtl {
             let dir = URL(fileURLWithPath: helper).deletingLastPathComponent().path
             extraPaths.append(dir)
         }
-        let vfkitDir = URL(fileURLWithPath: vfkitBin).deletingLastPathComponent().path
-        extraPaths.append(vfkitDir)
+        if let vfkit = vfkitBin {
+            let vfkitDir = URL(fileURLWithPath: vfkit).deletingLastPathComponent().path
+            extraPaths.append(vfkitDir)
+        }
         let extra = extraPaths.joined(separator: ":")
         env["PATH"] = extra + ":" + (env["PATH"] ?? "/usr/bin:/bin")
         return env
@@ -594,6 +620,10 @@ public class VMCtl {
             throw VMCtlError.configError("Missing dependencies:\n" + missing.joined(separator: "\n"))
         }
 
+        guard let vfkitPath = Self.vfkitBin else {
+            throw VMCtlError.configError("vfkit not found. Install via: brew install vfkit")
+        }
+
         let dir = try resolveVMDir(name)
         let paths = vmPaths(dir)
 
@@ -611,7 +641,7 @@ public class VMCtl {
         if !vmCfg.efi_store.hasPrefix("/") { efiStore = dir.appendingPathComponent(vmCfg.efi_store) }
 
         var vfkitCmd = [
-            Self.vfkitBin,
+            vfkitPath,
             "--cpus", String(vmCfg.cpus),
             "--memory", String(vmCfg.memory_mb),
             "--bootloader", "efi,variable-store=\(efiStore.path),create",
