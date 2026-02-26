@@ -253,78 +253,87 @@ struct DetailView: View {
 
     // MARK: - Shared Folders
 
+
     private var sharedFoldersSection: some View {
-        GroupBox("Shared Folders (VirtioFS)") {
-            VStack(alignment: .leading, spacing: 8) {
-                if sharedFolders.isEmpty {
-                    Text("No shared folders configured")
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .center)
-                } else {
-                    ForEach(Array(sharedFolders.enumerated()), id: \.offset) { idx, folder in
-                        HStack(spacing: 8) {
-                            Image(systemName: "folder.fill")
-                                .foregroundColor(.secondary)
-                                .frame(width: 16)
-                            Text(folder.path)
+            GroupBox("Shared Folders (VirtioFS)") {
+                VStack(alignment: .leading, spacing: 8) {
+                    if sharedFolders.isEmpty {
+                        Text("No shared folders configured")
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .center)
+                    } else {
+                        ForEach(Array(sharedFolders.enumerated()), id: \.offset) { idx, folder in
+                            HStack(spacing: 8) {
+                                Image(systemName: "folder.fill")
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 16)
+                                Text(folder.path)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text("Tag:")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(.secondary)
+                                TextField("mount-tag", text: Binding(
+                                    get: { sharedFolders[idx].tag },
+                                    set: { sharedFolders[idx].tag = $0 }
+                                ))
+                                .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 11, design: .monospaced))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text("Tag:")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(.secondary)
-                            TextField("mount-tag", text: Binding(
-                                get: { sharedFolders[idx].tag },
-                                set: { sharedFolders[idx].tag = $0 }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11, design: .monospaced))
-                            .frame(width: 120)
-                            .onSubmit { saveSharedFolders() }
-                            if !vm.isRunning {
-                                Button(role: .destructive) {
-                                    sharedFolders.remove(at: idx)
+                                .frame(width: 120)
+                                .onSubmit { saveSharedFolders() }
+                                Button {
                                     saveSharedFolders()
                                 } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundColor(.secondary)
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundColor(.green)
                                 }
                                 .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                        if idx < sharedFolders.count - 1 { Divider() }
-                    }
-                }
-
-                if !vm.isRunning {
-                    Divider()
-                    Button {
-                        let panel = NSOpenPanel()
-                        panel.canChooseFiles = false
-                        panel.canChooseDirectories = true
-                        panel.allowsMultipleSelection = true
-                        if panel.runModal() == .OK {
-                            for url in panel.urls {
-                                let tag = url.lastPathComponent
-                                    .lowercased()
-                                    .replacingOccurrences(of: " ", with: "-")
-                                if !sharedFolders.contains(where: { $0.path == url.path }) {
-                                    sharedFolders.append(SharedFolderConfig(path: url.path, tag: tag))
+                                .help("Save tag")
+                                if !vm.isRunning {
+                                    Button(role: .destructive) {
+                                        sharedFolders.remove(at: idx)
+                                        saveSharedFolders()
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
-                            saveSharedFolders()
+                            .padding(.vertical, 2)
+                            if idx < sharedFolders.count - 1 { Divider() }
                         }
-                    } label: {
-                        Label("Add Folder…", systemImage: "plus.circle")
+                    }
+
+                    if !vm.isRunning {
+                        Divider()
+                        Button {
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = false
+                            panel.canChooseDirectories = true
+                            panel.allowsMultipleSelection = true
+                            if panel.runModal() == .OK {
+                                for url in panel.urls {
+                                    let tag = url.lastPathComponent
+                                        .lowercased()
+                                        .replacingOccurrences(of: " ", with: "-")
+                                    if !sharedFolders.contains(where: { $0.path == url.path }) {
+                                        sharedFolders.append(SharedFolderConfig(path: url.path, tag: tag))
+                                    }
+                                }
+                                saveSharedFolders()
+                            }
+                        } label: {
+                            Label("Add Folder…", systemImage: "plus.circle")
+                        }
                     }
                 }
+                .padding(8)
             }
-            .padding(8)
+            .frame(minWidth: 300)
         }
-        .frame(minWidth: 300)
-    }
 
     // MARK: - Network Interfaces
 
