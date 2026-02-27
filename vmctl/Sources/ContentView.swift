@@ -1,6 +1,7 @@
 import SwiftUI
 import Combine
 import UniformTypeIdentifiers
+import Virtualization
 
 // MARK: - ViewModel
 
@@ -11,6 +12,11 @@ class VMManager: ObservableObject {
     @Published var isLoading = false
     @Published var actionInProgress: String?
     @Published var lastError: String?
+    @Published var displayWindows: [String: NSWindow] = [:]
+
+    /// Windows from stopped VMs — kept alive so VZVirtualMachineView and its
+    /// Metal resources are never prematurely deallocated.
+    private var retainedWindows: [NSWindow] = []
 
     private let vmctl = VMCtl()
 
@@ -30,7 +36,18 @@ class VMManager: ObservableObject {
         lastError = nil
         defer { actionInProgress = nil }
         do {
-            try vmctl.start(name: name, iso: iso, gui: gui)
+            try await vmctl.start(name: name, iso: iso, gui: gui)
+            // Close display window when VM stops
+            if let running = VMCtl.runningVMs[name] {
+                running.onStopped = { [weak self] vmName in
+                    self?.closeDisplay(vmName)
+                    Task { await self?.refresh() }
+                }
+            }
+            if gui {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                openDisplay(name)
+            }
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             await refresh()
         } catch {
@@ -43,7 +60,8 @@ class VMManager: ObservableObject {
         lastError = nil
         defer { actionInProgress = nil }
         do {
-            try vmctl.stop(name: name)
+            closeDisplay(name)
+            try await vmctl.stop(name: name)
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             await refresh()
         } catch {
@@ -57,16 +75,50 @@ class VMManager: ObservableObject {
         defer { actionInProgress = nil }
         do {
             if let vm = vms.first(where: { $0.name == name }), vm.isRunning {
-                try vmctl.stop(name: name)
+                try await vmctl.stop(name: name)
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
             let dir = try vmctl.resolveVMDir(name)
             try FileManager.default.removeItem(at: dir)
+            closeDisplay(name)
             if selectedVM == name { selectedVM = nil }
             await refresh()
         } catch {
             lastError = "Delete failed: \(error.localizedDescription)"
         }
+    }
+
+    func openDisplay(_ name: String) {
+        guard let running = VMCtl.runningVMs[name], running.hasDisplay else { return }
+        if let existing = displayWindows[name], existing.isVisible {
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        let vmView = VZVirtualMachineView()
+        vmView.virtualMachine = running.machine
+        vmView.capturesSystemKeys = true
+        vmView.automaticallyReconfiguresDisplay = true
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 540),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            backing: .buffered, defer: false
+        )
+        window.title = name
+        window.contentView = vmView
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        displayWindows[name] = window
+    }
+
+    /// Hide the display window. The VZVirtualMachineView, its window, and
+    /// the RunningVM all stay alive — the Virtualization framework's internal
+    /// Metal/GPU pipeline cannot safely tolerate early deallocation or
+    /// detachment of any of these objects.
+    func closeDisplay(_ name: String) {
+        guard let window = displayWindows.removeValue(forKey: name) else { return }
+        window.orderOut(nil)
+        retainedWindows.append(window)
     }
 }
 
@@ -94,6 +146,13 @@ struct SidebarView: View {
                         Task { await manager.stop(vm.name) }
                     } label: {
                         Label("Stop", systemImage: "stop.fill")
+                    }
+                    if VMCtl.runningVMs[vm.name]?.hasDisplay == true {
+                        Button {
+                            manager.openDisplay(vm.name)
+                        } label: {
+                            Label("Show Display", systemImage: "macwindow")
+                        }
                     }
                 } else {
                     Button {
@@ -403,7 +462,6 @@ struct DetailView: View {
     private var networkSection: some View {
         GroupBox("Network Interfaces") {
             if vm.isRunning {
-                // Running: read-only with MAC/IP
                 if vm.sortedInterfaces.isEmpty {
                     Text("No interfaces configured")
                         .foregroundColor(.secondary)
@@ -433,7 +491,6 @@ struct DetailView: View {
                     .padding(8)
                 }
             } else {
-                // Stopped: editable config
                 VStack(alignment: .leading, spacing: 8) {
                     if editNetworks.isEmpty {
                         Text("No interfaces configured")
@@ -593,6 +650,16 @@ struct DetailView: View {
                         .controlSize(.large)
                         .tint(.red)
                         .disabled(isBusy)
+
+                        if VMCtl.runningVMs[vm.name]?.hasDisplay == true {
+                            Button {
+                                manager.openDisplay(vm.name)
+                            } label: {
+                                Label("Show Display", systemImage: "macwindow")
+                                    .frame(minWidth: 80)
+                            }
+                            .controlSize(.large)
+                        }
 
                         if isBusy { ProgressView().controlSize(.small) }
 
@@ -792,7 +859,6 @@ struct CreateVMView: View {
                                 Spacer()
                                 Button(role: .destructive) {
                                     networks.remove(at: idx)
-                                    // Re-index names
                                     for i in networks.indices {
                                         networks[i].name = "eth\(i)"
                                     }
@@ -807,7 +873,6 @@ struct CreateVMView: View {
                                 get: { networks[idx].mode },
                                 set: { newMode in
                                     networks[idx].mode = newMode
-                                    // Reset fields on mode change
                                     if newMode == "shared" {
                                         networks[idx].start_address = "10.0.4.10"
                                         networks[idx].end_address = "10.0.4.200"
@@ -1014,6 +1079,7 @@ struct ContentView: View {
             if let name = manager.selectedVM,
                let vm = manager.vms.first(where: { $0.name == name }) {
                 DetailView(vm: vm, manager: manager)
+                    .id(vm.name)
             } else {
                 EmptyDetailView()
             }
@@ -1037,7 +1103,7 @@ struct ContentView: View {
         .alert("Missing Dependencies", isPresented: $showMissingAlert) {
             Button("OK") {}
         } message: {
-            Text("The following binaries were not found:\n\n" + missingDeps.joined(separator: "\n") + "\n\nVM start will fail until these are installed.")
+            Text("The following were not found:\n\n" + missingDeps.joined(separator: "\n") + "\n\nVM start will fail until these are installed.")
         }
         .overlay(alignment: .bottom) {
             if let err = manager.lastError {

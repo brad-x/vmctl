@@ -1,5 +1,7 @@
 import Foundation
+import AppKit
 import CryptoKit
+import Virtualization
 import Yams
 
 // MARK: - UUID5
@@ -76,7 +78,7 @@ public struct SharedFolderConfig: Codable, Equatable {
 // MARK: - State Models
 
 public struct VMState: Codable {
-    public var vfkit_pid: Int
+    public var host_pid: Int
     public var vm_name: String
     public var started_at: String
     public var networks: [VMNetState]
@@ -120,31 +122,124 @@ public struct VMEntry: Codable, Identifiable {
     }
 }
 
+// MARK: - Running VM
+
+/// Tracks an in-process VZVirtualMachine and its associated vmnet-helper processes.
+public class RunningVM: NSObject, VZVirtualMachineDelegate {
+    public let machine: VZVirtualMachine
+    public let name: String
+    public let startedAt: String
+    public let hasDisplay: Bool
+    public let networks: [NetworkInfo]
+    private let statePath: URL
+    private let logHandle: FileHandle?
+    private let tmpDir: String
+
+    public struct NetworkInfo {
+        public let name: String
+        public let mac: String
+        public let helperProcess: Process
+        public let clientSocketPath: String
+    }
+
+    public private(set) var didCleanup = false
+    private var stopContinuation: CheckedContinuation<Void, Never>?
+    public var onStopped: ((String) -> Void)?
+
+    init(machine: VZVirtualMachine, name: String, startedAt: String, hasDisplay: Bool,
+         networks: [NetworkInfo], statePath: URL, logHandle: FileHandle?, tmpDir: String) {
+        self.machine = machine; self.name = name; self.startedAt = startedAt
+        self.hasDisplay = hasDisplay; self.networks = networks
+        self.statePath = statePath; self.logHandle = logHandle; self.tmpDir = tmpDir
+        super.init()
+        machine.delegate = self
+    }
+
+    private func log(_ msg: String) {
+        logHandle?.write(Data("[vmctl] \(msg)\n".utf8))
+    }
+
+    public func cleanup() {
+        guard !didCleanup else { return }
+        didCleanup = true
+        log("Cleaning up VM '\(name)'")
+        for net in networks {
+            if net.helperProcess.isRunning { net.helperProcess.terminate() }
+            try? FileManager.default.removeItem(atPath: net.clientSocketPath)
+            log("Terminated vmnet-helper for \(net.name)")
+        }
+        try? FileManager.default.removeItem(at: statePath)
+        try? FileManager.default.removeItem(atPath: tmpDir)
+        log("Cleanup complete for '\(name)'")
+
+        // Resume anyone waiting on stop *before* we remove ourselves
+        let cont = stopContinuation
+        stopContinuation = nil
+        cont?.resume()
+
+        // Defer removal from runningVMs and callbacks to give the
+        // Virtualization framework time to finish internal cleanup.
+        // This prevents deallocating the VZVirtualMachine while
+        // the framework still holds references into it.
+        let vmName = name
+        let callback = onStopped
+        let logFH = logHandle
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            // Only remove if this is still the same RunningVM instance
+            if let current = VMCtl.runningVMs[vmName], current === self {
+                VMCtl.runningVMs.removeValue(forKey: vmName)
+            }
+            callback?(vmName)
+            logFH?.closeFile()
+        }
+    }
+
+    /// Waits until the VM has stopped (via delegate callback) or the timeout expires.
+    func waitForStop(timeout: TimeInterval = 15) async {
+        if machine.state == .stopped { return }
+        await withCheckedContinuation { cont in
+            stopContinuation = cont
+        }
+    }
+
+    // MARK: VZVirtualMachineDelegate
+
+    public func virtualMachine(_ vm: VZVirtualMachine, didStopWithError error: Error) {
+        log("VM '\(name)' stopped with error: \(error.localizedDescription)")
+        cleanup()
+    }
+
+    public func guestDidStop(_ vm: VZVirtualMachine) {
+        log("VM '\(name)' guest shut down")
+        cleanup()
+    }
+}
+
 // MARK: - Errors
 
 public enum VMCtlError: LocalizedError {
     case vmNotFound(String)
     case vmAlreadyExists(String)
-    case vmAlreadyRunning(String, Int)
+    case vmAlreadyRunning(String)
     case vmNotRunning(String)
-    case startTimeout(String, URL)
+    case startFailed(String, String)
     case invalidNetworkSpec(String)
     case invalidSize(String)
     case configError(String)
-    case forkFailed
+    case socketError(String)
     case socketTimeout(String)
 
     public var errorDescription: String? {
         switch self {
         case .vmNotFound(let n): return "VM '\(n)' not found in ~/.vfkit"
         case .vmAlreadyExists(let n): return "VM '\(n)' already exists"
-        case .vmAlreadyRunning(let n, let p): return "VM '\(n)' is already running (PID \(p))"
+        case .vmAlreadyRunning(let n): return "VM '\(n)' is already running"
         case .vmNotRunning(let n): return "VM '\(n)' is not running"
-        case .startTimeout(let n, let log): return "VM '\(n)' failed to start within 15s — check \(log.path)"
+        case .startFailed(let n, let d): return "VM '\(n)' failed to start: \(d)"
         case .invalidNetworkSpec(let s): return "Invalid network spec: \(s)"
         case .invalidSize(let s): return "Invalid size: \(s)"
         case .configError(let s): return "Config error: \(s)"
-        case .forkFailed: return "fork() failed"
+        case .socketError(let s): return "Socket error: \(s)"
         case .socketTimeout(let p): return "Timeout waiting for socket \(p)"
         }
     }
@@ -205,51 +300,32 @@ public class VMCtl {
         return URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".vfkit")
     }
 
-    /// Resolved path to vfkit, found via known paths or `brew list`
-    public private(set) static var vfkitBin: String?
-
-    /// Resolved path to vmnet-helper, found via known paths or `brew list`
+    /// Resolved path to vmnet-helper
     public private(set) static var vmnetHelperBin: String?
+
+    /// In-process running VMs, keyed by name
+    public static var runningVMs: [String: RunningVM] = [:]
+
+    /// Holds strong references to recently-stopped VMs so the Virtualization
+    /// framework can finish internal cleanup (especially Metal/GPU teardown)
+    /// before the VZVirtualMachine is deallocated.
+    private static var recentlyStopped: [RunningVM] = []
+
+    /// Keeps a strong reference to a stopped RunningVM indefinitely.
+    /// The Virtualization framework's internal Metal/GPU pipeline cannot
+    /// safely tolerate early deallocation of VZVirtualMachine.
+    static func retainAfterStop(_ vm: RunningVM) {
+        recentlyStopped.append(vm)
+    }
 
     /// Check for required binaries. Returns list of missing ones (empty = all good).
     public static func resolveDependencies() -> [String] {
         var missing: [String] = []
-
-        vfkitBin = findVfkit()
-        if vfkitBin == nil {
-            missing.append("vfkit (install via: brew install vfkit)")
-        }
-
         vmnetHelperBin = findVmnetHelper()
         if vmnetHelperBin == nil {
             missing.append("vmnet-helper (install via: brew install vmnet-helper)")
         }
-
         return missing
-    }
-
-    private static func findVfkit() -> String? {
-        let knownPaths = [
-            "/usr/local/bin/vfkit",
-            "/opt/homebrew/bin/vfkit",
-            "/opt/vfkit/bin/vfkit",
-        ]
-        for p in knownPaths {
-            if FileManager.default.isExecutableFile(atPath: p) { return p }
-        }
-
-        guard let output = try? shellOutput(["/usr/local/bin/brew", "list", "vfkit"]) else {
-            return nil
-        }
-        for line in output.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasSuffix("/vfkit") {
-                if FileManager.default.isExecutableFile(atPath: trimmed) {
-                    return trimmed
-                }
-            }
-        }
-        return nil
     }
 
     private static func findVmnetHelper() -> String? {
@@ -261,16 +337,13 @@ public class VMCtl {
         for p in knownPaths {
             if FileManager.default.isExecutableFile(atPath: p) { return p }
         }
-
         guard let output = try? shellOutput(["/usr/local/bin/brew", "list", "vmnet-helper"]) else {
             return nil
         }
         for line in output.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasSuffix("/vmnet-helper") && !trimmed.hasSuffix("/vmnet-client") {
-                if FileManager.default.isExecutableFile(atPath: trimmed) {
-                    return trimmed
-                }
+                if FileManager.default.isExecutableFile(atPath: trimmed) { return trimmed }
             }
         }
         return nil
@@ -420,10 +493,10 @@ public class VMCtl {
         return state
     }
 
-    public func saveState(_ stateFile: URL, vfkitPID: Int, vmName: String,
+    public func saveState(_ stateFile: URL, hostPID: Int, vmName: String,
                           networks: [(name: String, socket: String, mac: String, pid: Int)]) {
         let state = VMState(
-            vfkit_pid: vfkitPID, vm_name: vmName,
+            host_pid: hostPID, vm_name: vmName,
             started_at: ISO8601DateFormatter().string(from: Date()),
             networks: networks.map { VMNetState(name: $0.name, socket: $0.socket, mac: $0.mac, vmnet_pid: $0.pid) }
         )
@@ -436,10 +509,6 @@ public class VMCtl {
 
     public func clearState(_ stateFile: URL) {
         try? FileManager.default.removeItem(at: stateFile)
-    }
-
-    public static func pidAlive(_ pid: Int) -> Bool {
-        kill(pid_t(pid), 0) == 0
     }
 
     // MARK: Size Parsing
@@ -463,17 +532,10 @@ public class VMCtl {
 
     public static func extendedEnv() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
-        var extraPaths: [String] = []
         if let helper = vmnetHelperBin {
             let dir = URL(fileURLWithPath: helper).deletingLastPathComponent().path
-            extraPaths.append(dir)
+            env["PATH"] = dir + ":" + (env["PATH"] ?? "/usr/bin:/bin")
         }
-        if let vfkit = vfkitBin {
-            let vfkitDir = URL(fileURLWithPath: vfkit).deletingLastPathComponent().path
-            extraPaths.append(vfkitDir)
-        }
-        let extra = extraPaths.joined(separator: ":")
-        env["PATH"] = extra + ":" + (env["PATH"] ?? "/usr/bin:/bin")
         return env
     }
 
@@ -492,10 +554,162 @@ public class VMCtl {
         return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
     }
 
+    // MARK: - Socket Helpers
+
+    private func waitForSocket(_ path: String, timeout: TimeInterval = 10) throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !FileManager.default.fileExists(atPath: path) {
+            if Date() >= deadline { throw VMCtlError.socketTimeout(path) }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    }
+
+    /// Creates a SOCK_DGRAM unix socket, binds it to a client path, and connects to the
+    /// vmnet-helper socket. Returns the FileHandle for use with VZFileHandleNetworkDeviceAttachment.
+    private func connectToVmnetHelper(helperSocketPath: String, clientSocketPath: String) throws -> FileHandle {
+        try? FileManager.default.removeItem(atPath: clientSocketPath)
+
+        let sock = socket(AF_UNIX, SOCK_DGRAM, 0)
+        guard sock >= 0 else {
+            throw VMCtlError.socketError("socket() failed: \(String(cString: strerror(errno)))")
+        }
+
+        // Buffer sizes for performance
+        var sndbuf: Int32 = 1 * 1024 * 1024
+        var rcvbuf: Int32 = 4 * 1024 * 1024
+        setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &sndbuf, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &rcvbuf, socklen_t(MemoryLayout<Int32>.size))
+
+        // Bind our client socket
+        var clientAddr = sockaddr_un()
+        clientAddr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutablePointer(to: &clientAddr.sun_path) { ptr in
+            clientSocketPath.withCString { cstr in
+                _ = memcpy(ptr, cstr, min(clientSocketPath.utf8.count, 104))
+            }
+        }
+        guard Darwin.bind(sock, withUnsafePointer(to: &clientAddr, {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { $0 }
+        }), socklen_t(MemoryLayout<sockaddr_un>.size)) == 0 else {
+            close(sock)
+            throw VMCtlError.socketError("bind() failed for \(clientSocketPath): \(String(cString: strerror(errno)))")
+        }
+
+        // Connect to the helper's socket
+        var serverAddr = sockaddr_un()
+        serverAddr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutablePointer(to: &serverAddr.sun_path) { ptr in
+            helperSocketPath.withCString { cstr in
+                _ = memcpy(ptr, cstr, min(helperSocketPath.utf8.count, 104))
+            }
+        }
+        guard Darwin.connect(sock, withUnsafePointer(to: &serverAddr, {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { $0 }
+        }), socklen_t(MemoryLayout<sockaddr_un>.size)) == 0 else {
+            close(sock)
+            throw VMCtlError.socketError("connect() failed to \(helperSocketPath): \(String(cString: strerror(errno)))")
+        }
+
+        return FileHandle(fileDescriptor: sock, closeOnDealloc: true)
+    }
+
+    // MARK: - VZ Configuration Builder
+
+    private func buildVZConfiguration(
+        vmCfg: VMSettings, diskURL: URL, efiURL: URL,
+        networkAttachments: [(fileHandle: FileHandle, mac: String)],
+        sharedFolders: [SharedFolderConfig],
+        extraDisks: [ExtraDiskConfig], vmDir: URL,
+        iso: String?, gui: Bool, logFH: FileHandle
+    ) throws -> VZVirtualMachineConfiguration {
+        let config = VZVirtualMachineConfiguration()
+        config.cpuCount = vmCfg.cpus
+        config.memorySize = UInt64(vmCfg.memory_mb) * 1024 * 1024
+
+        // EFI bootloader
+        let bootLoader = VZEFIBootLoader()
+        if FileManager.default.fileExists(atPath: efiURL.path) {
+            bootLoader.variableStore = VZEFIVariableStore(url: efiURL)
+        } else {
+            bootLoader.variableStore = try VZEFIVariableStore(creatingVariableStoreAt: efiURL)
+        }
+        config.bootLoader = bootLoader
+        config.platform = VZGenericPlatformConfiguration()
+
+        // Entropy
+        config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
+
+        // Storage
+        var storage: [VZStorageDeviceConfiguration] = []
+        let rootAttachment = try VZDiskImageStorageDeviceAttachment(url: diskURL, readOnly: false)
+        storage.append(VZVirtioBlockDeviceConfiguration(attachment: rootAttachment))
+
+        if let isoPath = iso {
+            let isoAttachment = try VZDiskImageStorageDeviceAttachment(
+                url: URL(fileURLWithPath: isoPath), readOnly: true)
+            storage.append(VZUSBMassStorageDeviceConfiguration(attachment: isoAttachment))
+        }
+
+        for d in extraDisks {
+            var dpath = URL(fileURLWithPath: d.path)
+            if !d.path.hasPrefix("/") { dpath = vmDir.appendingPathComponent(d.path) }
+            let att = try VZDiskImageStorageDeviceAttachment(url: dpath, readOnly: false)
+            storage.append(VZVirtioBlockDeviceConfiguration(attachment: att))
+        }
+        config.storageDevices = storage
+
+        // Network (vmnet-helper via unix datagram sockets)
+        config.networkDevices = networkAttachments.map { net in
+            let dev = VZVirtioNetworkDeviceConfiguration()
+            dev.attachment = VZFileHandleNetworkDeviceAttachment(fileHandle: net.fileHandle)
+            if let mac = VZMACAddress(string: net.mac) { dev.macAddress = mac }
+            return dev
+        }
+
+        // Shared folders (VirtioFS)
+        config.directorySharingDevices = sharedFolders.map { sf in
+            let dir = VZSharedDirectory(url: URL(fileURLWithPath: sf.path), readOnly: false)
+            let share = VZSingleDirectoryShare(directory: dir)
+            let dev = VZVirtioFileSystemDeviceConfiguration(tag: sf.tag)
+            dev.share = share
+            return dev
+        }
+
+        // Vsock
+        config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
+
+        // Serial console — output to log file
+        let serial = VZVirtioConsoleDeviceSerialPortConfiguration()
+        let serialInput = Pipe()
+        serial.attachment = VZFileHandleSerialPortAttachment(
+            fileHandleForReading: serialInput.fileHandleForReading,
+            fileHandleForWriting: logFH)
+        config.serialPorts = [serial]
+
+        // GUI: graphics + input devices
+        if gui {
+            let graphics = VZVirtioGraphicsDeviceConfiguration()
+            let screen = NSScreen.main ?? NSScreen.screens.first
+            let scaleFactor = screen?.backingScaleFactor ?? 2.0
+            let screenSize = screen?.frame.size ?? NSSize(width: 1920, height: 1080)
+            let pixelWidth = Int(screenSize.width * scaleFactor)
+            let pixelHeight = Int(screenSize.height * scaleFactor)
+            graphics.scanouts = [VZVirtioGraphicsScanoutConfiguration(
+                widthInPixels: pixelWidth, heightInPixels: pixelHeight)]
+            config.graphicsDevices = [graphics]
+            config.keyboards = [VZUSBKeyboardConfiguration()]
+            config.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
+        }
+
+        try config.validate()
+        return config
+    }
+
     // MARK: - Commands
 
     // MARK: list
 
+    @MainActor
     public func list() throws -> [VMEntry] {
         let home = Self.vfkitHome
         guard FileManager.default.fileExists(atPath: home.path) else { return [] }
@@ -521,6 +735,7 @@ public class VMCtl {
             guard let cfg = try? loadConfig(cfgPath) else { continue }
             let paths = vmPaths(dir)
 
+            // MAC addresses from disk
             var macs: [String: String] = [:]
             if let macFiles = try? FileManager.default.contentsOfDirectory(
                 at: paths.macDir, includingPropertiesForKeys: nil
@@ -539,15 +754,20 @@ public class VMCtl {
             var startedAt: String?
             var ips: [String: String] = [:]
 
-            if let state = loadState(paths.state) {
-                if Self.pidAlive(state.vfkit_pid) {
-                    status = "running"
-                    pid = state.vfkit_pid
-                    startedAt = state.started_at
-                    for net in state.networks {
-                        if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
-                    }
+            // Check in-memory running VMs (primary source of truth)
+            if let running = Self.runningVMs[cfg.vm.name],
+               !running.didCleanup,
+               running.machine.state == .running || running.machine.state == .starting {
+                status = "running"
+                pid = Int(ProcessInfo.processInfo.processIdentifier)
+                startedAt = running.startedAt
+                for net in running.networks {
+                    if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
                 }
+            } else if loadState(paths.state) != nil,
+                      Self.runningVMs[cfg.vm.name] == nil {
+                // Stale state file from a previous app session
+                clearState(paths.state)
             }
 
             let ifaces = Dictionary(uniqueKeysWithValues: macs.map { k, v in
@@ -565,35 +785,35 @@ public class VMCtl {
 
     // MARK: status
 
-    public func status(name: String, clean: Bool = false) throws -> (entry: VMEntry?, state: VMState?) {
+    @MainActor
+    public func status(name: String) throws -> (entry: VMEntry?, running: RunningVM?) {
         let dir = try resolveVMDir(name)
         let paths = vmPaths(dir)
         let cfg = try loadConfig(paths.config)
 
-        guard let state = loadState(paths.state) else { return (nil, nil) }
-
-        if !Self.pidAlive(state.vfkit_pid) {
-            if clean { clearState(paths.state) }
+        guard let running = Self.runningVMs[cfg.vm.name],
+              !running.didCleanup,
+              running.machine.state == .running else {
             return (nil, nil)
         }
 
         var ips: [String: String] = [:]
-        for net in state.networks {
+        var macs: [String: String] = [:]
+        for net in running.networks {
+            macs[net.name] = net.mac
             if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
         }
-
-        var macs: [String: String] = [:]
-        for net in state.networks { macs[net.name] = net.mac }
         let ifaces = Dictionary(uniqueKeysWithValues: macs.map { k, v in
             (k, VMEntry.InterfaceInfo(mac: v, ip: ips[k]))
         })
 
         let entry = VMEntry(
-            name: cfg.vm.name, dir: dir.path, status: "running", pid: state.vfkit_pid,
-            started_at: state.started_at, cpus: cfg.vm.cpus, memory_mb: cfg.vm.memory_mb,
+            name: cfg.vm.name, dir: dir.path, status: "running",
+            pid: Int(ProcessInfo.processInfo.processIdentifier),
+            started_at: running.startedAt, cpus: cfg.vm.cpus, memory_mb: cfg.vm.memory_mb,
             interfaces: ifaces, shared_folders: cfg.shared_folders
         )
-        return (entry, state)
+        return (entry, running)
     }
 
     // MARK: updateConfig
@@ -613,110 +833,176 @@ public class VMCtl {
 
     // MARK: start
 
-    public func start(name: String, iso: String? = nil, gui: Bool = false) throws {
-        // Ensure dependencies are resolved
+    @MainActor
+    public func start(name: String, iso: String? = nil, gui: Bool = false) async throws {
         let missing = Self.resolveDependencies()
         if !missing.isEmpty {
             throw VMCtlError.configError("Missing dependencies:\n" + missing.joined(separator: "\n"))
         }
-
-        guard let vfkitPath = Self.vfkitBin else {
-            throw VMCtlError.configError("vfkit not found. Install via: brew install vfkit")
+        guard let helperBin = Self.vmnetHelperBin else {
+            throw VMCtlError.configError("vmnet-helper not found. Install via: brew install vmnet-helper")
         }
 
         let dir = try resolveVMDir(name)
         let paths = vmPaths(dir)
 
-        if let state = loadState(paths.state), Self.pidAlive(state.vfkit_pid) {
-            throw VMCtlError.vmAlreadyRunning(state.vm_name, state.vfkit_pid)
+        // Check not already running
+        if let running = Self.runningVMs[name], !running.didCleanup,
+           running.machine.state == .running || running.machine.state == .starting {
+            throw VMCtlError.vmAlreadyRunning(name)
         }
         clearState(paths.state)
+        Self.runningVMs.removeValue(forKey: name)
 
         let cfg = try loadConfig(paths.config)
         let vmCfg = cfg.vm
 
-        var disk = URL(fileURLWithPath: vmCfg.disk)
-        if !vmCfg.disk.hasPrefix("/") { disk = dir.appendingPathComponent(vmCfg.disk) }
-        var efiStore = URL(fileURLWithPath: vmCfg.efi_store)
-        if !vmCfg.efi_store.hasPrefix("/") { efiStore = dir.appendingPathComponent(vmCfg.efi_store) }
+        // Resolve disk paths
+        var diskURL = URL(fileURLWithPath: vmCfg.disk)
+        if !vmCfg.disk.hasPrefix("/") { diskURL = dir.appendingPathComponent(vmCfg.disk) }
+        var efiURL = URL(fileURLWithPath: vmCfg.efi_store)
+        if !vmCfg.efi_store.hasPrefix("/") { efiURL = dir.appendingPathComponent(vmCfg.efi_store) }
 
-        var vfkitCmd = [
-            vfkitPath,
-            "--cpus", String(vmCfg.cpus),
-            "--memory", String(vmCfg.memory_mb),
-            "--bootloader", "efi,variable-store=\(efiStore.path),create",
-            "--device", "virtio-blk,path=\(disk.path)",
-            "--device", "virtio-rng",
-            "--device", "virtio-vsock,port=5000,socketURL=/tmp/\(vmCfg.name)-socket.sock,listen",
-        ]
-
-        if let iso {
-            vfkitCmd += ["--device", "usb-mass-storage,path=\(iso),readonly"]
+        // Open log file
+        if !FileManager.default.fileExists(atPath: paths.log.path) {
+            FileManager.default.createFile(atPath: paths.log.path, contents: nil)
         }
-        if gui {
-            vfkitCmd += [
-                "--gui",
-                "--device", "virtio-gpu,width=1280,height=800",
-                "--device", "virtio-input,keyboard",
-                "--device", "virtio-input,pointing",
-            ]
+        guard let logFH = FileHandle(forWritingAtPath: paths.log.path) else {
+            throw VMCtlError.configError("Cannot open log file \(paths.log.path)")
+        }
+        logFH.seekToEndOfFile()
+
+        func log(_ msg: String) {
+            logFH.write(Data("[vmctl] \(msg)\n".utf8))
         }
 
-        for sf in cfg.shared_folders ?? [] {
-            vfkitCmd += ["--device", "virtio-fs,sharedDir=\(sf.path),mountTag=\(sf.tag)"]
-        }
+        // Temp directory for client sockets
+        let tmpDir = NSTemporaryDirectory() + "vmctl-\(vmCfg.name)-\(ProcessInfo.processInfo.processIdentifier)"
+        try FileManager.default.createDirectory(atPath: tmpDir, withIntermediateDirectories: true)
 
-        try runDaemon(vmCfg: vmCfg, netsCfg: cfg.networks, paths: paths,
-                      vfkitCmd: vfkitCmd, extraDisks: cfg.extra_disks ?? [])
-    }
+        // Launch vmnet-helpers and connect sockets
+        let env = Self.extendedEnv()
+        var networkInfos: [(name: String, fileHandle: FileHandle, mac: String, process: Process, clientPath: String)] = []
 
-    public func waitForStart(name: String, timeout: TimeInterval = 15) throws -> VMState {
-        let dir = try resolveVMDir(name)
-        let paths = vmPaths(dir)
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if let state = loadState(paths.state), state.vfkit_pid > 0 {
-                return state
+        for net in cfg.networks {
+            let helperSocket = tmpDir + "/vmnet-\(net.name).sock"
+            log("[\(net.name)] \(net.mode) -> \(helperSocket)")
+
+            var args: [String]
+            switch net.mode {
+            case "shared":
+                args = [helperBin, "--socket", helperSocket,
+                        "--operation-mode", "shared",
+                        "--start-address", net.start_address ?? "",
+                        "--end-address", net.end_address ?? "",
+                        "--subnet-mask", net.subnet_mask ?? ""]
+            case "bridged":
+                args = [helperBin, "--socket", helperSocket,
+                        "--operation-mode", "bridged",
+                        "--shared-interface", net.interface ?? ""]
+            default:
+                throw VMCtlError.configError("Invalid network mode: \(net.mode)")
             }
-            Thread.sleep(forTimeInterval: 0.5)
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+            proc.arguments = args
+            proc.standardOutput = logFH
+            proc.standardError = logFH
+            proc.environment = env
+            try proc.run()
+
+            try waitForSocket(helperSocket)
+
+            // Connect a SOCK_DGRAM socket to the helper
+            let clientPath = tmpDir + "/\(net.name)-client.sock"
+            let fh = try connectToVmnetHelper(helperSocketPath: helperSocket, clientSocketPath: clientPath)
+
+            let mac = macForInterface(vmID: paths.vmID, ifname: net.name, macDir: paths.macDir)
+            log("[\(net.name)] mac=\(mac)")
+            networkInfos.append((net.name, fh, mac, proc, clientPath))
         }
-        throw VMCtlError.startTimeout(name, paths.log)
+
+        // Build Virtualization.framework configuration
+        let vzConfig = try buildVZConfiguration(
+            vmCfg: vmCfg, diskURL: diskURL, efiURL: efiURL,
+            networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
+            sharedFolders: cfg.shared_folders ?? [],
+            extraDisks: cfg.extra_disks ?? [], vmDir: dir,
+            iso: iso, gui: gui, logFH: logFH
+        )
+
+        log("Creating VZVirtualMachine: cpus=\(vmCfg.cpus), memory=\(vmCfg.memory_mb)MB, gui=\(gui)")
+
+        // Create the VM
+        let machine = VZVirtualMachine(configuration: vzConfig)
+
+        let running = RunningVM(
+            machine: machine, name: vmCfg.name,
+            startedAt: ISO8601DateFormatter().string(from: Date()),
+            hasDisplay: gui,
+            networks: networkInfos.map {
+                RunningVM.NetworkInfo(name: $0.name, mac: $0.mac,
+                                     helperProcess: $0.process, clientSocketPath: $0.clientPath)
+            },
+            statePath: paths.state, logHandle: logFH, tmpDir: tmpDir
+        )
+        Self.runningVMs[vmCfg.name] = running
+
+        // Write state file (for display info and stale-state detection on relaunch)
+        saveState(paths.state, hostPID: Int(ProcessInfo.processInfo.processIdentifier),
+                  vmName: vmCfg.name,
+                  networks: networkInfos.map { ($0.name, "", $0.mac, Int($0.process.processIdentifier)) })
+
+        // Start the VM
+        do {
+            try await machine.start()
+            log("VM '\(vmCfg.name)' started successfully")
+        } catch {
+            log("VM '\(vmCfg.name)' failed to start: \(error.localizedDescription)")
+            running.cleanup()
+            throw VMCtlError.startFailed(vmCfg.name, error.localizedDescription)
+        }
     }
 
     // MARK: stop
 
-    public func stop(name: String) throws {
-        let dir = try resolveVMDir(name)
-        let paths = vmPaths(dir)
-        guard let state = loadState(paths.state) else {
+    @MainActor
+    public func stop(name: String) async throws {
+        guard let running = Self.runningVMs[name], !running.didCleanup else {
             throw VMCtlError.vmNotRunning(name)
         }
 
-        let pid = state.vfkit_pid
-        if !Self.pidAlive(pid) {
-            clearState(paths.state)
+        let state = running.machine.state
+        guard state == .running || state == .starting else {
+            running.cleanup()
             return
         }
 
-        kill(pid_t(pid), SIGTERM)
+        // Request graceful ACPI shutdown
+        try running.machine.requestStop()
 
-        let deadline = Date().addingTimeInterval(15)
-        while Self.pidAlive(pid) && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-        if Self.pidAlive(pid) {
-            kill(pid_t(pid), SIGKILL)
-        }
-
-        Thread.sleep(forTimeInterval: 1)
-
-        if let st = loadState(paths.state) {
-            for net in st.networks {
-                if Self.pidAlive(net.vmnet_pid) {
-                    kill(pid_t(net.vmnet_pid), SIGTERM)
-                }
+        // Wait for guestDidStop delegate to fire (which calls cleanup)
+        // Race against a timeout
+        let stopped = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                await running.waitForStop()
+                return true
             }
-            clearState(paths.state)
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                return false
+            }
+            let first = await group.next()!
+            group.cancelAll()
+            return first
+        }
+
+        if !stopped && !running.didCleanup {
+            // Timed out — force stop, but the graveyard in cleanup()
+            // will keep the object alive for Metal teardown
+            try? await running.machine.stop()
+            running.cleanup()
         }
     }
 
@@ -774,131 +1060,6 @@ public class VMCtl {
         let paths = vmPaths(vmDir)
         for net in nets {
             _ = macForInterface(vmID: paths.vmID, ifname: net.name, macDir: paths.macDir)
-        }
-    }
-
-    // MARK: - Daemon
-
-    private func waitForSocket(_ path: String, timeout: TimeInterval = 10) throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !FileManager.default.fileExists(atPath: path) {
-            if Date() >= deadline { throw VMCtlError.socketTimeout(path) }
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-    }
-
-    private func runDaemon(vmCfg: VMSettings, netsCfg: [NetworkConfig],
-                           paths: VMPaths, vfkitCmd: [String],
-                           extraDisks: [ExtraDiskConfig]) throws {
-        let env = Self.extendedEnv()
-
-        // Open log file
-        if !FileManager.default.fileExists(atPath: paths.log.path) {
-            FileManager.default.createFile(atPath: paths.log.path, contents: nil)
-        }
-        guard let logFH = FileHandle(forWritingAtPath: paths.log.path) else {
-            throw VMCtlError.configError("Cannot open log file \(paths.log.path)")
-        }
-        logFH.seekToEndOfFile()
-
-        func log(_ msg: String) {
-            logFH.write(Data("[daemon] \(msg)\n".utf8))
-        }
-
-        // Start vmnet-helpers
-        guard let helperBin = Self.vmnetHelperBin else {
-            throw VMCtlError.configError("vmnet-helper not found. Install via: brew install vmnet-helper")
-        }
-
-        var networks: [(name: String, socket: String, mac: String, pid: Int, proc: Process)] = []
-
-        for net in netsCfg {
-            let socket = "/tmp/vmnet-\(net.name)-\(UUID().uuidString)"
-            log("[\(net.name)] \(net.mode) -> \(socket)")
-
-            var cmd: [String]
-            switch net.mode {
-            case "shared":
-                cmd = ["sudo", helperBin, "--socket", socket,
-                       "--operation-mode", "shared",
-                       "--start-address", net.start_address ?? "",
-                       "--end-address", net.end_address ?? "",
-                       "--subnet-mask", net.subnet_mask ?? ""]
-            case "bridged":
-                cmd = ["sudo", helperBin, "--socket", socket,
-                       "--operation-mode", "bridged",
-                       "--shared-interface", net.interface ?? ""]
-            default:
-                throw VMCtlError.configError("Invalid network mode: \(net.mode)")
-            }
-
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-            proc.arguments = Array(cmd.dropFirst())
-            proc.standardOutput = logFH
-            proc.standardError = logFH
-            proc.environment = env
-
-            try proc.run()
-            try waitForSocket(socket)
-
-            let mac = macForInterface(vmID: paths.vmID, ifname: net.name, macDir: paths.macDir)
-            log("[\(net.name)] mac=\(mac)")
-            networks.append((net.name, socket, mac, Int(proc.processIdentifier), proc))
-        }
-
-        // Build full vfkit command
-        var fullCmd = vfkitCmd
-
-        for d in extraDisks {
-            var dpath = URL(fileURLWithPath: d.path)
-            if !d.path.hasPrefix("/") { dpath = paths.dir.appendingPathComponent(d.path) }
-            fullCmd += ["--device", "virtio-blk,path=\(dpath.path)"]
-        }
-
-        for net in networks {
-            fullCmd += ["--device", "virtio-net,unixSocketPath=\(net.socket),mac=\(net.mac)"]
-        }
-
-        log("Starting vfkit: \(fullCmd.joined(separator: " "))")
-
-        let vfkitProc = Process()
-        vfkitProc.executableURL = URL(fileURLWithPath: fullCmd[0])
-        vfkitProc.arguments = Array(fullCmd.dropFirst())
-        vfkitProc.standardOutput = logFH
-        vfkitProc.standardError = logFH
-        vfkitProc.environment = env
-
-        try vfkitProc.run()
-
-        Thread.sleep(forTimeInterval: 1)
-        if !vfkitProc.isRunning {
-            log("vfkit exited immediately with code \(vfkitProc.terminationStatus)")
-            for n in networks { n.proc.terminate() }
-            throw VMCtlError.configError("vfkit exited immediately with code \(vfkitProc.terminationStatus)")
-        }
-
-        // Write state
-        saveState(paths.state, vfkitPID: Int(vfkitProc.processIdentifier),
-                  vmName: vmCfg.name,
-                  networks: networks.map { ($0.name, $0.socket, $0.mac, $0.pid) })
-        log("Monitoring vfkit PID \(vfkitProc.processIdentifier)")
-
-        // Monitor in a detached background thread — cleanup when vfkit exits
-        let statePath = paths.state
-        let vmctl = self
-        Thread.detachNewThread {
-            vfkitProc.waitUntilExit()
-            log("vfkit (PID \(vfkitProc.processIdentifier)) exited with code \(vfkitProc.terminationStatus)")
-
-            log("Cleaning up vmnet helpers")
-            for n in networks {
-                n.proc.terminate()
-                log("Sent SIGTERM to vmnet-helper PID \(n.pid)")
-            }
-            vmctl.clearState(statePath)
-            log("State cleared, monitor thread exiting")
-            logFH.closeFile()
         }
     }
 }
