@@ -272,7 +272,7 @@ struct DetailView: View {
                 Text(vm.name)
                     .font(.title2.weight(.semibold))
                 Spacer()
-                statusBadge
+                headerControls
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 16)
@@ -287,8 +287,8 @@ struct DetailView: View {
                         infoSection
                         sharedFoldersSection
                     }
-                    networkSection
                     actionsSection
+                    networkSection
                 }
                 .padding(24)
             }
@@ -299,25 +299,67 @@ struct DetailView: View {
         .onChange(of: vm.name) { _ in hasInitialized = false; initFields() }
     }
 
-    // MARK: - Status Badge
+    // MARK: - Header Controls
 
-    private var statusBadge: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(vm.isRunning ? Color.green : Color.secondary.opacity(0.3))
-                .frame(width: 8, height: 8)
-            Text(vm.status.capitalized)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(vm.isRunning ? .green : .secondary)
+    private var headerControls: some View {
+        HStack(spacing: 12) {
+            if vm.isRunning {
+                if VMCtl.runningVMs[vm.name]?.hasDisplay == true {
+                    Button {
+                        manager.openDisplay(vm.name)
+                    } label: {
+                        Label("Show Display", systemImage: "macwindow")
+                    }
+                    .controlSize(.large)
+                }
+
+                Button {
+                    Task { await manager.stop(vm.name) }
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                        .frame(minWidth: 70)
+                }
+                .controlSize(.large)
+                .tint(.red)
+                .disabled(isBusy)
+            } else {
+                Button {
+                    Task {
+                        let w = customResolution ? Int(resWidth) : nil
+                        let h = customResolution ? Int(resHeight) : nil
+                        await manager.start(vm.name,
+                            iso: isoPath.isEmpty ? nil : isoPath,
+                            gui: enableGUI,
+                            displayWidth: w, displayHeight: h)
+                    }
+                } label: {
+                    Label("Start", systemImage: "play.fill")
+                        .frame(minWidth: 70)
+                }
+                .controlSize(.large)
+                .tint(.green)
+                .disabled(isBusy)
+            }
+
+            if isBusy { ProgressView().controlSize(.small) }
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(vm.isRunning ? Color.green : Color.secondary.opacity(0.3))
+                    .frame(width: 8, height: 8)
+                Text(vm.isRunning ? "Running" : "Stopped")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(vm.isRunning ? .green : .secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(vm.isRunning
+                          ? Color.green.opacity(0.1)
+                          : Color.secondary.opacity(0.08))
+            )
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(vm.isRunning
-                      ? Color.green.opacity(0.1)
-                      : Color.secondary.opacity(0.08))
-        )
     }
 
     // MARK: - Instance Info
@@ -651,115 +693,73 @@ struct DetailView: View {
     // MARK: - Actions
 
     private var actionsSection: some View {
-        GroupBox("Instance Actions") {
-            VStack(alignment: .leading, spacing: 12) {
+        GroupBox("Launch Options") {
+            VStack(alignment: .leading, spacing: 10) {
                 if vm.isRunning {
-                    HStack(spacing: 12) {
-                        Button {
-                            Task { await manager.stop(vm.name) }
-                        } label: {
-                            Label("Stop", systemImage: "stop.fill")
-                                .frame(minWidth: 80)
-                        }
-                        .controlSize(.large)
-                        .tint(.red)
-                        .disabled(isBusy)
-
-                        if VMCtl.runningVMs[vm.name]?.hasDisplay == true {
-                            Button {
-                                manager.openDisplay(vm.name)
-                            } label: {
-                                Label("Show Display", systemImage: "macwindow")
-                                    .frame(minWidth: 80)
-                            }
-                            .controlSize(.large)
-                        }
-
-                        if isBusy { ProgressView().controlSize(.small) }
-
+                    HStack {
+                        Text("VM is running")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
                         Spacer()
                         refreshBtn
                     }
                 } else {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 12) {
-                            Button {
-                                Task {
-                                    let w = customResolution ? Int(resWidth) : nil
-                                    let h = customResolution ? Int(resHeight) : nil
-                                    await manager.start(vm.name,
-                                        iso: isoPath.isEmpty ? nil : isoPath,
-                                        gui: enableGUI,
-                                        displayWidth: w, displayHeight: h)
-                                }
-                            } label: {
-                                Label("Start", systemImage: "play.fill")
-                                    .frame(minWidth: 80)
+                    HStack(spacing: 12) {
+                        Toggle("GUI", isOn: $enableGUI)
+                            .toggleStyle(.checkbox)
+
+                        Divider().frame(height: 20)
+
+                        TextField("ISO path…", text: $isoPath)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                            .frame(maxWidth: 300)
+
+                        Button("Browse…") {
+                            let p = NSOpenPanel()
+                            p.allowedContentTypes = [
+                                UTType(filenameExtension: "iso")!,
+                                UTType(filenameExtension: "img")!,
+                            ]
+                            p.canChooseFiles = true
+                            p.canChooseDirectories = false
+                            if p.runModal() == .OK, let url = p.url {
+                                isoPath = url.path
                             }
-                            .controlSize(.large)
-                            .tint(.green)
-                            .disabled(isBusy)
-
-                            if isBusy { ProgressView().controlSize(.small) }
-
-                            Divider().frame(height: 20)
-
-                            Toggle("GUI", isOn: $enableGUI)
-                                .toggleStyle(.checkbox)
-
-                            Divider().frame(height: 20)
-
-                            TextField("ISO path…", text: $isoPath)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12, design: .monospaced))
-                                .frame(maxWidth: 300)
-
-                            Button("Browse…") {
-                                let p = NSOpenPanel()
-                                p.allowedContentTypes = [
-                                    UTType(filenameExtension: "iso")!,
-                                    UTType(filenameExtension: "img")!,
-                                ]
-                                p.canChooseFiles = true
-                                p.canChooseDirectories = false
-                                if p.runModal() == .OK, let url = p.url {
-                                    isoPath = url.path
-                                }
-                            }
-
-                            Spacer()
-                            refreshBtn
                         }
 
-                        if enableGUI {
-                            HStack(spacing: 8) {
-                                Toggle("Custom resolution", isOn: $customResolution)
-                                    .toggleStyle(.checkbox)
-                                if customResolution {
-                                    TextField("W", text: $resWidth)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .frame(width: 60)
-                                        .onChange(of: resWidth) { val in
-                                            var v = val; filterNumeric(&v); resWidth = v
-                                        }
-                                    Text("×")
-                                        .foregroundColor(.secondary)
-                                    TextField("H", text: $resHeight)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .frame(width: 60)
-                                        .onChange(of: resHeight) { val in
-                                            var v = val; filterNumeric(&v); resHeight = v
-                                        }
-                                    Text("px")
-                                        .font(.system(size: 11))
-                                        .foregroundColor(.secondary)
-                                } else {
-                                    Text("Default: 1280×800 @Retina")
-                                        .font(.system(size: 11))
-                                        .foregroundColor(.secondary)
-                                }
+                        Spacer()
+                        refreshBtn
+                    }
+
+                    if enableGUI {
+                        HStack(spacing: 8) {
+                            Toggle("Custom resolution", isOn: $customResolution)
+                                .toggleStyle(.checkbox)
+                            if customResolution {
+                                TextField("W", text: $resWidth)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .frame(width: 60)
+                                    .onChange(of: resWidth) { val in
+                                        var v = val; filterNumeric(&v); resWidth = v
+                                    }
+                                Text("×")
+                                    .foregroundColor(.secondary)
+                                TextField("H", text: $resHeight)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .frame(width: 60)
+                                    .onChange(of: resHeight) { val in
+                                        var v = val; filterNumeric(&v); resHeight = v
+                                    }
+                                Text("px")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.secondary)
+                            } else {
+                                Text("Default: 1280×800 @Retina")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.secondary)
                             }
                         }
                     }

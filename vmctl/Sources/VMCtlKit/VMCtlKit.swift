@@ -682,6 +682,17 @@ public class VMCtl {
         // Vsock
         config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
 
+        // Audio
+        let audioIn = VZVirtioSoundDeviceConfiguration()
+        let inputStream = VZVirtioSoundDeviceInputStreamConfiguration()
+        inputStream.source = VZHostAudioInputStreamSource()
+        audioIn.streams = [inputStream]
+        let audioOut = VZVirtioSoundDeviceConfiguration()
+        let outputStream = VZVirtioSoundDeviceOutputStreamConfiguration()
+        outputStream.sink = VZHostAudioOutputStreamSink()
+        audioOut.streams = [outputStream]
+        config.audioDevices = [audioIn, audioOut]
+
         // Serial console — output to log file
         let serial = VZVirtioConsoleDeviceSerialPortConfiguration()
         let serialInput = Pipe()
