@@ -333,6 +333,11 @@ public class VMCtl {
         recentlyStopped.append(vm)
     }
 
+    /// Returns true if a process with the given PID is alive.
+    public static func pidAlive(_ pid: Int) -> Bool {
+        kill(pid_t(pid), 0) == 0
+    }
+
     /// Check for required binaries. Returns list of missing ones (empty = all good).
     public static func resolveDependencies() -> [String] {
         var missing: [String] = []
@@ -788,7 +793,8 @@ public class VMCtl {
             var startedAt: String?
             var ips: [String: String] = [:]
 
-            // Check in-memory running VMs (primary source of truth)
+            // Check in-memory running VMs first (primary source of truth
+            // when this process owns the VM).
             if let running = Self.runningVMs[cfg.vm.name],
                !running.didCleanup,
                running.machine.state == .running || running.machine.state == .starting {
@@ -798,10 +804,20 @@ public class VMCtl {
                 for net in running.networks {
                     if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
                 }
-            } else if loadState(paths.state) != nil,
-                      Self.runningVMs[cfg.vm.name] == nil {
-                // Stale state file from a previous app session
-                clearState(paths.state)
+            } else if let state = loadState(paths.state) {
+                // State file exists but no in-memory VM — check if the
+                // host process (e.g. a CLI-launched daemon) is still alive.
+                if Self.pidAlive(state.host_pid) {
+                    status = "running"
+                    pid = state.host_pid
+                    startedAt = state.started_at
+                    for net in state.networks {
+                        if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
+                    }
+                } else {
+                    // Process is dead — clean up stale state
+                    clearState(paths.state)
+                }
             }
 
             let ifaces = Dictionary(uniqueKeysWithValues: macs.map { k, v in
@@ -881,11 +897,17 @@ public class VMCtl {
         let dir = try resolveVMDir(name)
         let paths = vmPaths(dir)
 
-        // Check not already running
+        // Check not already running (in-memory)
         if let running = Self.runningVMs[name], !running.didCleanup,
            running.machine.state == .running || running.machine.state == .starting {
             throw VMCtlError.vmAlreadyRunning(name)
         }
+
+        // Check not already running (external process via state file)
+        if let state = loadState(paths.state), Self.pidAlive(state.host_pid) {
+            throw VMCtlError.vmAlreadyRunning(name)
+        }
+
         clearState(paths.state)
         Self.runningVMs.removeValue(forKey: name)
 
