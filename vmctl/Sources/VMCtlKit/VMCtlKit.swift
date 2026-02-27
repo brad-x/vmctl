@@ -1031,6 +1031,24 @@ public class VMCtl {
         }
     }
 
+    // MARK: forceStop
+
+    @MainActor
+    public func forceStop(name: String) async throws {
+        guard let running = Self.runningVMs[name], !running.didCleanup else {
+            throw VMCtlError.vmNotRunning(name)
+        }
+
+        let state = running.machine.state
+        guard state == .running || state == .starting else {
+            running.cleanup()
+            return
+        }
+
+        try await running.machine.stop()
+        running.cleanup()
+    }
+
     // MARK: create
 
     public func create(
