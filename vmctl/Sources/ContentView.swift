@@ -18,6 +18,9 @@ class VMManager: ObservableObject {
     /// Metal resources are never prematurely deallocated.
     private var retainedWindows: [NSWindow] = []
 
+    /// Window delegates — must be retained for the lifetime of the window.
+    private var windowDelegates: [String: VMWindowDelegate] = [:]
+
     private let vmctl = VMCtl()
 
     func refresh() async {
@@ -62,12 +65,24 @@ class VMManager: ObservableObject {
         lastError = nil
         defer { actionInProgress = nil }
         do {
-            closeDisplay(name)
             try await vmctl.stop(name: name)
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             await refresh()
         } catch {
             lastError = "Stop failed: \(error.localizedDescription)"
+        }
+    }
+
+    func forceStop(_ name: String) async {
+        actionInProgress = name
+        lastError = nil
+        defer { actionInProgress = nil }
+        do {
+            try await vmctl.forceStop(name: name)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await refresh()
+        } catch {
+            lastError = "Poweroff failed: \(error.localizedDescription)"
         }
     }
 
@@ -110,6 +125,11 @@ class VMManager: ObservableObject {
         window.contentView = vmView
         window.center()
         window.makeKeyAndOrderFront(nil)
+
+        let delegate = VMWindowDelegate(vmName: name, manager: self)
+        window.delegate = delegate
+        windowDelegates[name] = delegate
+
         displayWindows[name] = window
     }
 
@@ -119,6 +139,7 @@ class VMManager: ObservableObject {
     /// detachment of any of these objects.
     func closeDisplay(_ name: String) {
         guard let window = displayWindows.removeValue(forKey: name) else { return }
+        windowDelegates.removeValue(forKey: name)
         if window.styleMask.contains(.fullScreen) {
             window.toggleFullScreen(nil)
             // Give the fullscreen animation time to complete before hiding
@@ -130,6 +151,51 @@ class VMManager: ObservableObject {
             window.orderOut(nil)
             retainedWindows.append(window)
         }
+    }
+}
+
+// MARK: - VM Window Delegate
+
+class VMWindowDelegate: NSObject, NSWindowDelegate {
+    let vmName: String
+    weak var manager: VMManager?
+
+    init(vmName: String, manager: VMManager) {
+        self.vmName = vmName
+        self.manager = manager
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // If VM is no longer running, just hide the window
+        guard let running = VMCtl.runningVMs[vmName], !running.didCleanup else {
+            Task { @MainActor in
+                self.manager?.closeDisplay(self.vmName)
+            }
+            return false
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "Shut down \"\(vmName)\"?"
+        alert.informativeText = "The VM is still running. Choose how to stop it."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "ACPI Shutdown")
+        alert.addButton(withTitle: "Poweroff (Hard)")
+        alert.addButton(withTitle: "Cancel")
+
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            Task { @MainActor in
+                await self.manager?.stop(self.vmName)
+            }
+        case .alertSecondButtonReturn:
+            Task { @MainActor in
+                await self.manager?.forceStop(self.vmName)
+            }
+        default:
+            break
+        }
+        return false
     }
 }
 
