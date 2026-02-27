@@ -30,6 +30,16 @@ func pidAlive(_ pid: Int) -> Bool {
     kill(pid_t(pid), 0) == 0
 }
 
+func resolveExecutablePath() -> String {
+    var buf = [CChar](repeating: 0, count: 4096)
+    var size = UInt32(buf.count)
+    if _NSGetExecutablePath(&buf, &size) == 0 {
+        return FileManager.default.string(
+            withFileSystemRepresentation: buf, length: strlen(buf))
+    }
+    return ProcessInfo.processInfo.arguments[0]
+}
+
 func installSignalHandlers(ctl: VMCtl, name: String) {
     let sigintSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
     let sigtermSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -52,7 +62,7 @@ func installSignalHandlers(ctl: VMCtl, name: String) {
 
 struct Start: ParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "Start a VM (runs in foreground)")
+        abstract: "Start a VM (runs in foreground with --gui, background otherwise)")
 
     @Argument(help: "VM name")
     var name: String
@@ -60,7 +70,7 @@ struct Start: ParsableCommand {
     @Option(help: "Attach ISO image")
     var iso: String?
 
-    @Flag(help: "Enable GUI display")
+    @Flag(help: "Enable GUI display (runs in foreground)")
     var gui = false
 
     @Option(help: "Display width in pixels (implies --gui)")
@@ -68,6 +78,9 @@ struct Start: ParsableCommand {
 
     @Option(help: "Display height in pixels (implies --gui)")
     var displayHeight: Int?
+
+    @Flag(help: .hidden)
+    var foreground = false
 
     func run() throws {
         let missing = VMCtl.resolveDependencies()
@@ -79,8 +92,8 @@ struct Start: ParsableCommand {
         let enableGUI = gui || displayWidth != nil || displayHeight != nil
 
         if enableGUI {
-            // GUI mode — need a full NSApplication run loop for the VM
-            // window, VZVirtualMachineView, and Metal rendering pipeline.
+            // GUI always runs in foreground — needs NSApplication run loop
+            // for VZVirtualMachineView / Metal rendering.
             let appDelegate = CLIAppDelegate(
                 vmName: name, iso: iso,
                 displayWidth: displayWidth, displayHeight: displayHeight)
@@ -88,49 +101,107 @@ struct Start: ParsableCommand {
             app.delegate = appDelegate
             app.setActivationPolicy(.regular)
             app.run() // does not return
+        } else if foreground {
+            // Hidden mode: the daemon child process ends up here.
+            runHeadlessForeground()
         } else {
-            // Headless — start on the main actor, then keep alive via
-            // dispatchMain() so the Virtualization run loop stays active.
-            let vmName = name
-            let vmISO = iso
-            let semaphore = DispatchSemaphore(value: 0)
-            var startError: Error?
+            // Default headless: spawn a background daemon and return.
+            try launchDaemon()
+        }
+    }
 
-            Task { @MainActor in
-                do {
-                    let ctl = VMCtl()
-                    print("Starting \(vmName)…")
-                    try await ctl.start(name: vmName, iso: vmISO, gui: false)
+    // MARK: Headless foreground (used by the daemon child)
 
-                    guard let running = VMCtl.runningVMs[vmName] else {
-                        throw VMCtlError.startFailed(vmName, "VM not found after start")
-                    }
+    private func runHeadlessForeground() {
+        // Ignore SIGHUP so we survive terminal closure.
+        signal(SIGHUP, SIG_IGN)
 
-                    print("\(vmName) started (PID \(ProcessInfo.processInfo.processIdentifier))")
-                    for net in running.networks {
-                        print("  \(net.name): mac=\(net.mac)")
-                    }
+        let vmName = name
+        let vmISO = iso
 
-                    installSignalHandlers(ctl: ctl, name: vmName)
+        Task { @MainActor in
+            do {
+                let ctl = VMCtl()
+                try await ctl.start(name: vmName, iso: vmISO, gui: false)
 
-                    running.onStopped = { _ in
-                        print("\(vmName) stopped")
-                        Darwin.exit(0)
-                    }
-
-                    print("VM running. Press Ctrl-C or send SIGTERM to stop.")
-                } catch {
-                    startError = error
-                    semaphore.signal()
+                guard let running = VMCtl.runningVMs[vmName] else {
+                    fputs("ERROR: VM not found after start\n", stderr)
+                    Darwin.exit(1)
+                    return
                 }
-            }
 
-            // If the Task fails quickly the semaphore fires and we re-throw.
-            if semaphore.wait(timeout: .now() + 0.5) == .success {
-                throw startError!
-            }
+                installSignalHandlers(ctl: ctl, name: vmName)
 
-            dispatchMain() // blocks forever
+                running.onStopped = { _ in
+                    Darwin.exit(0)
+                }
+            } catch {
+                fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                Darwin.exit(1)
+            }
+        }
+
+        dispatchMain() // blocks forever
+    }
+
+    // MARK: Background daemon launcher
+
+    private func launchDaemon() throws {
+        let ctl = VMCtl()
+        let dir = try ctl.resolveVMDir(name)
+        let paths = ctl.vmPaths(dir)
+
+        // Bail if already running
+        if let state = ctl.loadState(paths.state), pidAlive(state.host_pid) {
+            throw VMCtlError.vmAlreadyRunning(name)
+        }
+
+        // Build child arguments: re-exec ourselves with --foreground
+        let execPath = resolveExecutablePath()
+        var args = ["start", name, "--foreground"]
+        if let iso { args += ["--iso", iso] }
+
+        // Ensure log file exists and open for writing
+        if !FileManager.default.fileExists(atPath: paths.log.path) {
+            FileManager.default.createFile(atPath: paths.log.path, contents: nil)
+        }
+        let logFH = try FileHandle(forWritingTo: paths.log)
+
+        logFH.seekToEndOfFile()
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: execPath)
+        proc.arguments = args
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = logFH
+        proc.standardError = logFH
+        proc.environment = VMCtl.extendedEnv()
+        try proc.run()
+
+        print("Starting \(name) in background (PID \(proc.processIdentifier))…")
+
+        // Poll for the state file which VMCtl.start() writes once the VM
+        // configuration is built and the machine is about to launch.
+        let deadline = Date().addingTimeInterval(30)
+        while true {
+            if let state = ctl.loadState(paths.state),
+               pidAlive(state.host_pid) {
+                print("\(name) started (PID \(state.host_pid))")
+                for net in state.networks {
+                    let ip = VMCtl.lookupIP(forMAC: net.mac)
+                    print("  \(net.name): mac=\(net.mac)\(ip.map { " ip=\($0)" } ?? "")")
+                }
+                return // back to the shell
+            }
+            if !proc.isRunning {
+                throw VMCtlError.startFailed(
+                    name, "Process exited unexpectedly. Check log: \(paths.log.path)")
+            }
+            if Date() >= deadline {
+                throw VMCtlError.startFailed(
+                    name, "Timed out waiting for VM to start. Check log: \(paths.log.path)")
+            }
+            Thread.sleep(forTimeInterval: 0.5)
         }
     }
 }
@@ -173,7 +244,6 @@ class CLIAppDelegate: NSObject, NSApplicationDelegate {
 
                 installSignalHandlers(ctl: ctl, name: vmName)
 
-                // Create display window
                 let vmView = VZVirtualMachineView()
                 vmView.virtualMachine = running.machine
                 vmView.capturesSystemKeys = true
@@ -212,13 +282,12 @@ class CLIAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(
         _ sender: NSApplication
     ) -> Bool {
-        // Initiate graceful shutdown when the user closes the window.
         let name = vmName
         Task { @MainActor in
             let ctl = VMCtl()
             try? await ctl.stop(name: name)
         }
-        return false // we'll terminate from onStopped
+        return false
     }
 }
 
@@ -226,13 +295,16 @@ class CLIAppDelegate: NSObject, NSApplicationDelegate {
 
 struct Stop: ParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "Stop a running VM")
+        abstract: "Stop a running VM via ACPI shutdown")
 
     @Argument(help: "VM name")
     var name: String
 
-    @Flag(help: "Force immediate poweroff (SIGKILL)")
+    @Flag(help: "Force immediate poweroff (no ACPI)")
     var force = false
+
+    @Option(help: "Seconds to wait for ACPI shutdown before force-killing (default: 180)")
+    var timeout: Int = 180
 
     func run() throws {
         let ctl = VMCtl()
@@ -250,24 +322,53 @@ struct Stop: ParsableCommand {
             return
         }
 
-        let sig: Int32 = force ? SIGKILL : SIGTERM
-        let desc = force ? "SIGKILL" : "SIGTERM"
-        print("Stopping \(name) (sending \(desc) to PID \(pid))…")
-        kill(pid_t(pid), sig)
+        let action = force ? "Forcing poweroff" : "Requesting ACPI shutdown"
+        print("\(action) of \(name) (host PID \(pid))…")
 
-        // Wait up to 15 s for the host process to exit
-        let deadline = Date().addingTimeInterval(15)
-        while pidAlive(pid) && Date() < deadline {
+        // Try the control socket first — this tells the host process to
+        // perform a proper ACPI shutdown (or force-stop) and waits for
+        // the VM to actually stop.  The host process stays alive.
+        let clientTimeout = Double(timeout) + 15 // extra buffer for IPC
+        if VMCtl.sendStopRequest(vmDir: dir, force: force, timeout: clientTimeout) {
+            print("\(name) stopped")
+            // Clean up state file if the host cleaned it but we still see it
+            // (race window between host cleanup and our read)
+            if !pidAlive(pid), ctl.loadState(paths.state) != nil {
+                ctl.clearState(paths.state)
+            }
+            return
+        }
+
+        // Control socket unavailable (old host process, or socket error).
+        // Fall back to signals.
+        print("Control socket unavailable, falling back to signals…")
+
+        if force {
+            print("Sending SIGKILL to PID \(pid)…")
+            kill(pid_t(pid), SIGKILL)
+        } else {
+            // SIGTERM gives the host a chance to do its own cleanup
+            print("Sending SIGTERM to PID \(pid)…")
+            kill(pid_t(pid), SIGTERM)
+
+            let deadline = Date().addingTimeInterval(Double(timeout))
+            while pidAlive(pid) && Date() < deadline {
+                Thread.sleep(forTimeInterval: 1.0)
+            }
+
+            if pidAlive(pid) {
+                print("Shutdown timed out after \(timeout)s, sending SIGKILL…")
+                kill(pid_t(pid), SIGKILL)
+            }
+        }
+
+        // Wait for the process to fully exit
+        let killDeadline = Date().addingTimeInterval(10)
+        while pidAlive(pid) && Date() < killDeadline {
             Thread.sleep(forTimeInterval: 0.5)
         }
 
-        if pidAlive(pid) {
-            print("Graceful shutdown timed out, sending SIGKILL…")
-            kill(pid_t(pid), SIGKILL)
-            Thread.sleep(forTimeInterval: 1)
-        }
-
-        // Clean up stale state if the process is gone
+        // Clean up stale state
         if !pidAlive(pid), ctl.loadState(paths.state) != nil {
             ctl.clearState(paths.state)
         }
@@ -473,7 +574,7 @@ struct Create: ParsableCommand {
     var disk: String = "64G"
 
     @Option(name: .long, parsing: .upToNextOption,
-            help: "Network spec (repeatable), e.g. name=eth0,mode=shared,start=10.0.4.10,end=10.0.4.200,mask=255.255.255.0")
+            help: "Network spec (repeatable)")
     var network: [String] = []
 
     @Option(name: [.long, .customShort("e")], parsing: .upToNextOption,
