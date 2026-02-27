@@ -130,6 +130,7 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     public let name: String
     public let startedAt: String
     public let hasDisplay: Bool
+    public let hasStaticResolution: Bool
     public let networks: [NetworkInfo]
     private let statePath: URL
     private let logHandle: FileHandle?
@@ -147,9 +148,11 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     public var onStopped: ((String) -> Void)?
 
     init(machine: VZVirtualMachine, name: String, startedAt: String, hasDisplay: Bool,
-         networks: [NetworkInfo], statePath: URL, logHandle: FileHandle?, tmpDir: String) {
+         hasStaticResolution: Bool, networks: [NetworkInfo], statePath: URL,
+         logHandle: FileHandle?, tmpDir: String) {
         self.machine = machine; self.name = name; self.startedAt = startedAt
-        self.hasDisplay = hasDisplay; self.networks = networks
+        self.hasDisplay = hasDisplay; self.hasStaticResolution = hasStaticResolution
+        self.networks = networks
         self.statePath = statePath; self.logHandle = logHandle; self.tmpDir = tmpDir
         super.init()
         machine.delegate = self
@@ -620,7 +623,8 @@ public class VMCtl {
         networkAttachments: [(fileHandle: FileHandle, mac: String)],
         sharedFolders: [SharedFolderConfig],
         extraDisks: [ExtraDiskConfig], vmDir: URL,
-        iso: String?, gui: Bool, logFH: FileHandle
+        iso: String?, gui: Bool, displayWidth: Int?, displayHeight: Int?,
+        logFH: FileHandle
     ) throws -> VZVirtualMachineConfiguration {
         let config = VZVirtualMachineConfiguration()
         config.cpuCount = vmCfg.cpus
@@ -689,11 +693,18 @@ public class VMCtl {
         // GUI: graphics + input devices
         if gui {
             let graphics = VZVirtioGraphicsDeviceConfiguration()
-            let screen = NSScreen.main ?? NSScreen.screens.first
-            let scaleFactor = screen?.backingScaleFactor ?? 2.0
-            let screenSize = screen?.frame.size ?? NSSize(width: 1920, height: 1080)
-            let pixelWidth = Int(screenSize.width * scaleFactor)
-            let pixelHeight = Int(screenSize.height * scaleFactor)
+            let pixelWidth: Int
+            let pixelHeight: Int
+            if let w = displayWidth, let h = displayHeight {
+                // Exact pixel resolution, no scaling
+                pixelWidth = w
+                pixelHeight = h
+            } else {
+                // Default 1280x800 in points, scaled to Retina
+                let scaleFactor = NSScreen.main?.backingScaleFactor ?? 2.0
+                pixelWidth = Int(1280.0 * scaleFactor)
+                pixelHeight = Int(800.0 * scaleFactor)
+            }
             graphics.scanouts = [VZVirtioGraphicsScanoutConfiguration(
                 widthInPixels: pixelWidth, heightInPixels: pixelHeight)]
             config.graphicsDevices = [graphics]
@@ -834,7 +845,8 @@ public class VMCtl {
     // MARK: start
 
     @MainActor
-    public func start(name: String, iso: String? = nil, gui: Bool = false) async throws {
+    public func start(name: String, iso: String? = nil, gui: Bool = false,
+                      displayWidth: Int? = nil, displayHeight: Int? = nil) async throws {
         let missing = Self.resolveDependencies()
         if !missing.isEmpty {
             throw VMCtlError.configError("Missing dependencies:\n" + missing.joined(separator: "\n"))
@@ -929,7 +941,8 @@ public class VMCtl {
             networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
             sharedFolders: cfg.shared_folders ?? [],
             extraDisks: cfg.extra_disks ?? [], vmDir: dir,
-            iso: iso, gui: gui, logFH: logFH
+            iso: iso, gui: gui, displayWidth: displayWidth, displayHeight: displayHeight,
+            logFH: logFH
         )
 
         log("Creating VZVirtualMachine: cpus=\(vmCfg.cpus), memory=\(vmCfg.memory_mb)MB, gui=\(gui)")
@@ -941,6 +954,7 @@ public class VMCtl {
             machine: machine, name: vmCfg.name,
             startedAt: ISO8601DateFormatter().string(from: Date()),
             hasDisplay: gui,
+            hasStaticResolution: displayWidth != nil && displayHeight != nil,
             networks: networkInfos.map {
                 RunningVM.NetworkInfo(name: $0.name, mac: $0.mac,
                                      helperProcess: $0.process, clientSocketPath: $0.clientPath)

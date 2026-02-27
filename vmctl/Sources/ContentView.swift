@@ -31,12 +31,14 @@ class VMManager: ObservableObject {
         }
     }
 
-    func start(_ name: String, iso: String? = nil, gui: Bool = false) async {
+    func start(_ name: String, iso: String? = nil, gui: Bool = false,
+               displayWidth: Int? = nil, displayHeight: Int? = nil) async {
         actionInProgress = name
         lastError = nil
         defer { actionInProgress = nil }
         do {
-            try await vmctl.start(name: name, iso: iso, gui: gui)
+            try await vmctl.start(name: name, iso: iso, gui: gui,
+                                  displayWidth: displayWidth, displayHeight: displayHeight)
             // Close display window when VM stops
             if let running = VMCtl.runningVMs[name] {
                 running.onStopped = { [weak self] vmName in
@@ -97,7 +99,7 @@ class VMManager: ObservableObject {
         let vmView = VZVirtualMachineView()
         vmView.virtualMachine = running.machine
         vmView.capturesSystemKeys = true
-        vmView.automaticallyReconfiguresDisplay = true
+        vmView.automaticallyReconfiguresDisplay = !running.hasStaticResolution
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 540),
@@ -117,8 +119,17 @@ class VMManager: ObservableObject {
     /// detachment of any of these objects.
     func closeDisplay(_ name: String) {
         guard let window = displayWindows.removeValue(forKey: name) else { return }
-        window.orderOut(nil)
-        retainedWindows.append(window)
+        if window.styleMask.contains(.fullScreen) {
+            window.toggleFullScreen(nil)
+            // Give the fullscreen animation time to complete before hiding
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                window.orderOut(nil)
+                self.retainedWindows.append(window)
+            }
+        } else {
+            window.orderOut(nil)
+            retainedWindows.append(window)
+        }
     }
 }
 
@@ -187,6 +198,9 @@ struct DetailView: View {
     @ObservedObject var manager: VMManager
     @State private var isoPath = ""
     @State private var enableGUI = true
+    @State private var customResolution = false
+    @State private var resWidth = "2560"
+    @State private var resHeight = "1440"
     @State private var editCPUs = ""
     @State private var editMemory = ""
     @State private var memoryUnit = "GB"
@@ -667,50 +681,87 @@ struct DetailView: View {
                         refreshBtn
                     }
                 } else {
-                    HStack(spacing: 12) {
-                        Button {
-                            Task {
-                                await manager.start(vm.name,
-                                    iso: isoPath.isEmpty ? nil : isoPath,
-                                    gui: enableGUI)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            Button {
+                                Task {
+                                    let w = customResolution ? Int(resWidth) : nil
+                                    let h = customResolution ? Int(resHeight) : nil
+                                    await manager.start(vm.name,
+                                        iso: isoPath.isEmpty ? nil : isoPath,
+                                        gui: enableGUI,
+                                        displayWidth: w, displayHeight: h)
+                                }
+                            } label: {
+                                Label("Start", systemImage: "play.fill")
+                                    .frame(minWidth: 80)
                             }
-                        } label: {
-                            Label("Start", systemImage: "play.fill")
-                                .frame(minWidth: 80)
+                            .controlSize(.large)
+                            .tint(.green)
+                            .disabled(isBusy)
+
+                            if isBusy { ProgressView().controlSize(.small) }
+
+                            Divider().frame(height: 20)
+
+                            Toggle("GUI", isOn: $enableGUI)
+                                .toggleStyle(.checkbox)
+
+                            Divider().frame(height: 20)
+
+                            TextField("ISO path…", text: $isoPath)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                                .frame(maxWidth: 300)
+
+                            Button("Browse…") {
+                                let p = NSOpenPanel()
+                                p.allowedContentTypes = [
+                                    UTType(filenameExtension: "iso")!,
+                                    UTType(filenameExtension: "img")!,
+                                ]
+                                p.canChooseFiles = true
+                                p.canChooseDirectories = false
+                                if p.runModal() == .OK, let url = p.url {
+                                    isoPath = url.path
+                                }
+                            }
+
+                            Spacer()
+                            refreshBtn
                         }
-                        .controlSize(.large)
-                        .tint(.green)
-                        .disabled(isBusy)
 
-                        if isBusy { ProgressView().controlSize(.small) }
-
-                        Divider().frame(height: 20)
-
-                        Toggle("GUI", isOn: $enableGUI)
-                            .toggleStyle(.checkbox)
-
-                        Divider().frame(height: 20)
-
-                        TextField("ISO path…", text: $isoPath)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                            .frame(maxWidth: 300)
-
-                        Button("Browse…") {
-                            let p = NSOpenPanel()
-                            p.allowedContentTypes = [
-                                UTType(filenameExtension: "iso")!,
-                                UTType(filenameExtension: "img")!,
-                            ]
-                            p.canChooseFiles = true
-                            p.canChooseDirectories = false
-                            if p.runModal() == .OK, let url = p.url {
-                                isoPath = url.path
+                        if enableGUI {
+                            HStack(spacing: 8) {
+                                Toggle("Custom resolution", isOn: $customResolution)
+                                    .toggleStyle(.checkbox)
+                                if customResolution {
+                                    TextField("W", text: $resWidth)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .frame(width: 60)
+                                        .onChange(of: resWidth) { val in
+                                            var v = val; filterNumeric(&v); resWidth = v
+                                        }
+                                    Text("×")
+                                        .foregroundColor(.secondary)
+                                    TextField("H", text: $resHeight)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .frame(width: 60)
+                                        .onChange(of: resHeight) { val in
+                                            var v = val; filterNumeric(&v); resHeight = v
+                                        }
+                                    Text("px")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.secondary)
+                                } else {
+                                    Text("Default: 1280×800 @Retina")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.secondary)
+                                }
                             }
                         }
-
-                        Spacer()
-                        refreshBtn
                     }
                 }
             }
