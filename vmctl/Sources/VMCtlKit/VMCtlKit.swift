@@ -108,6 +108,10 @@ public struct VMEntry: Codable, Identifiable {
     public struct InterfaceInfo: Codable {
         public let mac: String
         public let ip: String?
+
+        public init(mac: String, ip: String?) {
+            self.mac = mac; self.ip = ip
+        }
     }
 
     public var isRunning: Bool { status == "running" }
@@ -119,6 +123,14 @@ public struct VMEntry: Codable, Identifiable {
     public var memoryFormatted: String {
         guard let mb = memory_mb else { return "—" }
         return mb >= 1024 ? "\(mb / 1024) GB" : "\(mb) MB"
+    }
+
+    public init(name: String, dir: String, status: String, pid: Int?,
+                started_at: String?, cpus: Int?, memory_mb: Int?,
+                interfaces: [String: InterfaceInfo], shared_folders: [SharedFolderConfig]?) {
+        self.name = name; self.dir = dir; self.status = status; self.pid = pid
+        self.started_at = started_at; self.cpus = cpus; self.memory_mb = memory_mb
+        self.interfaces = interfaces; self.shared_folders = shared_folders
     }
 }
 
@@ -198,7 +210,7 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     }
 
     /// Waits until the VM has stopped (via delegate callback) or the timeout expires.
-    func waitForStop(timeout: TimeInterval = 15) async {
+    public func waitForStop(timeout: TimeInterval = 15) async {
         if machine.state == .stopped { return }
         await withCheckedContinuation { cont in
             stopContinuation = cont

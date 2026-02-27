@@ -2,7 +2,7 @@
 
 RELEASE=$1
 
-git checkout -b ${RELEASE}
+#git checkout -b ${RELEASE}
 
 ./build.sh
 
