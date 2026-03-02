@@ -7,6 +7,7 @@ APP_PROJECT="$SCRIPT_DIR/vmctl.xcodeproj"
 RELEASE_DIR="$SCRIPT_DIR/Release"
 TIMESTAMP="$(date +%Y%m%d-%H%M)"
 DEST_DIR="$RELEASE_DIR/$TIMESTAMP"
+ENTITLEMENTS="$SCRIPT_DIR/vmctl/vmctl.entitlements"
 
 echo "==> Building vmctl-cli (universal binary)..."
 cd "$CLI_DIR"
@@ -18,6 +19,11 @@ if [ ! -f "$CLI_BIN" ]; then
     exit 1
 fi
 echo "    vmctl-cli built: $(file "$CLI_BIN" | sed 's/.*: //')"
+
+echo "==> Signing vmctl-cli with entitlements..."
+codesign --force --sign - --entitlements "$ENTITLEMENTS" "$CLI_BIN"
+echo "    Entitlements applied:"
+codesign -d --entitlements - "$CLI_BIN" 2>&1 | grep -A999 '<?xml' || true
 
 echo "==> Building vmctl.app..."
 cd "$SCRIPT_DIR"
@@ -37,11 +43,13 @@ if [ ! -d "$APP_PATH" ]; then
     exit 1
 fi
 
-echo "==> Copying vmctl.app to $DEST_DIR..."
+echo "==> Copying to $DEST_DIR..."
 mkdir -p "$DEST_DIR"
 cp -R "$APP_PATH" "$DEST_DIR/"
+cp "$CLI_BIN" "$DEST_DIR/vmctl"
 
 echo ""
 echo "==> Build complete"
 echo "    $DEST_DIR/vmctl.app"
-echo "    $(du -sh "$DEST_DIR/vmctl.app" | cut -f1) total"
+echo "    $DEST_DIR/vmctl"
+echo "    $(du -sh "$DEST_DIR" | cut -f1) total"

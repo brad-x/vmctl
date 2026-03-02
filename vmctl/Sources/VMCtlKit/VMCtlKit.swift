@@ -108,6 +108,10 @@ public struct VMEntry: Codable, Identifiable {
     public struct InterfaceInfo: Codable {
         public let mac: String
         public let ip: String?
+
+        public init(mac: String, ip: String?) {
+            self.mac = mac; self.ip = ip
+        }
     }
 
     public var isRunning: Bool { status == "running" }
@@ -119,6 +123,14 @@ public struct VMEntry: Codable, Identifiable {
     public var memoryFormatted: String {
         guard let mb = memory_mb else { return "—" }
         return mb >= 1024 ? "\(mb / 1024) GB" : "\(mb) MB"
+    }
+
+    public init(name: String, dir: String, status: String, pid: Int?,
+                started_at: String?, cpus: Int?, memory_mb: Int?,
+                interfaces: [String: InterfaceInfo], shared_folders: [SharedFolderConfig]?) {
+        self.name = name; self.dir = dir; self.status = status; self.pid = pid
+        self.started_at = started_at; self.cpus = cpus; self.memory_mb = memory_mb
+        self.interfaces = interfaces; self.shared_folders = shared_folders
     }
 }
 
@@ -135,6 +147,17 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     private let statePath: URL
     private let logHandle: FileHandle?
     private let tmpDir: String
+
+    /// Path to the per-VM control socket (vm.ctl in the VM directory).
+    /// The host process listens here so external processes (CLI, GUI) can
+    /// request graceful ACPI shutdown without killing the host.
+    private let controlSocketPath: String
+
+    /// File descriptor for the listening control socket.
+    private var controlSocketFD: Int32 = -1
+
+    /// GCD source that accepts incoming connections on the control socket.
+    private var controlSource: DispatchSourceRead?
 
     public struct NetworkInfo {
         public let name: String
@@ -154,6 +177,8 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
         self.hasDisplay = hasDisplay; self.hasStaticResolution = hasStaticResolution
         self.networks = networks
         self.statePath = statePath; self.logHandle = logHandle; self.tmpDir = tmpDir
+        self.controlSocketPath = statePath.deletingLastPathComponent()
+            .appendingPathComponent("vm.ctl").path
         super.init()
         machine.delegate = self
     }
@@ -162,9 +187,163 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
         logHandle?.write(Data("[vmctl] \(msg)\n".utf8))
     }
 
+    // MARK: Control Socket
+
+    /// Creates a Unix stream socket at `<vm_dir>/vm.ctl` and begins
+    /// accepting connections.  External processes connect here and send
+    /// `STOP\n` or `FORCE\n` to request shutdown.  The listener replies
+    /// with `DONE\n` once the VM has stopped (or been force-killed).
+    public func startControlListener() {
+        let path = controlSocketPath
+        try? FileManager.default.removeItem(atPath: path)
+
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            log("Control socket: socket() failed: \(String(cString: strerror(errno)))")
+            return
+        }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            path.withCString { cstr in
+                _ = memcpy(ptr, cstr, min(path.utf8.count, 104))
+            }
+        }
+
+        guard Darwin.bind(fd, withUnsafePointer(to: &addr, {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { $0 }
+        }), socklen_t(MemoryLayout<sockaddr_un>.size)) == 0 else {
+            close(fd)
+            log("Control socket: bind() failed: \(String(cString: strerror(errno)))")
+            return
+        }
+
+        guard listen(fd, 2) == 0 else {
+            close(fd)
+            log("Control socket: listen() failed: \(String(cString: strerror(errno)))")
+            return
+        }
+
+        controlSocketFD = fd
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global())
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            let clientFD = accept(fd, nil, nil)
+            guard clientFD >= 0 else { return }
+            self.handleControlConnection(clientFD)
+        }
+        source.setCancelHandler {
+            close(fd)
+        }
+        source.resume()
+        controlSource = source
+
+        log("Control socket listening at \(path)")
+    }
+
+    /// Stops the control socket listener and removes the socket file.
+    private func stopControlListener() {
+        controlSource?.cancel()
+        controlSource = nil
+        controlSocketFD = -1
+        try? FileManager.default.removeItem(atPath: controlSocketPath)
+    }
+
+    /// Handles a single client connection on the control socket.
+    /// Protocol:
+    ///   Client sends: `STOP\n` (ACPI) or `FORCE\n` (immediate poweroff)
+    ///   Server sends: `DONE\n` once the VM has stopped
+    ///                 `ERROR:<message>\n` on failure
+    private func handleControlConnection(_ clientFD: Int32) {
+        var buf = [UInt8](repeating: 0, count: 256)
+        let n = read(clientFD, &buf, buf.count)
+        guard n > 0 else { close(clientFD); return }
+
+        let cmd = String(bytes: buf[0..<n], encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased() ?? ""
+
+        log("Control command received: \(cmd)")
+
+        let force = (cmd == "FORCE")
+
+        Task { @MainActor [weak self] in
+            guard let self, !self.didCleanup else {
+                // Already stopped — nothing to do
+                Self.socketWrite(clientFD, "DONE\n")
+                close(clientFD)
+                return
+            }
+            await self.performStop(force: force)
+            Self.socketWrite(clientFD, "DONE\n")
+            close(clientFD)
+        }
+    }
+
+    /// Write a short string to a file descriptor (used for control socket replies).
+    private static func socketWrite(_ fd: Int32, _ msg: String) {
+        _ = msg.withCString { cstr in
+            write(fd, cstr, strlen(cstr))
+        }
+    }
+
+    // MARK: Stop
+
+    /// Performs a graceful ACPI shutdown (or force stop) and waits until the
+    /// VM has fully stopped.  Used by both the in-process stop path and the
+    /// control socket handler.
+    ///
+    /// - Parameters:
+    ///   - force: If `true`, immediately powers off the VM.
+    ///   - acpiTimeout: Seconds to wait for the guest to honour the ACPI
+    ///     shutdown request before falling back to a hard poweroff.
+    @MainActor
+    public func performStop(force: Bool = false, acpiTimeout: TimeInterval = 180) async {
+        guard !didCleanup else { return }
+
+        let state = machine.state
+        guard state == .running || state == .starting else {
+            cleanup()
+            return
+        }
+
+        if force {
+            log("Force stopping VM '\(name)'")
+            try? await machine.stop()
+            cleanup()
+            return
+        }
+
+        // Request graceful ACPI shutdown
+        log("Requesting ACPI shutdown for VM '\(name)' (timeout: \(Int(acpiTimeout))s)")
+        try? machine.requestStop()
+
+        // Poll until the guest shuts down or the timeout expires.
+        // The VZVirtualMachineDelegate callbacks will set didCleanup
+        // when the guest actually powers off.
+        let deadline = Date().addingTimeInterval(acpiTimeout)
+        while !didCleanup && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+
+        if !didCleanup {
+            log("ACPI shutdown timed out after \(Int(acpiTimeout))s, forcing stop")
+            try? await machine.stop()
+            cleanup()
+        }
+    }
+
+    // MARK: Cleanup
+
     public func cleanup() {
         guard !didCleanup else { return }
         didCleanup = true
+
+        // Tear down the control socket listener
+        stopControlListener()
+
         log("Cleaning up VM '\(name)'")
         for net in networks {
             if net.helperProcess.isRunning { net.helperProcess.terminate() }
@@ -198,7 +377,7 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     }
 
     /// Waits until the VM has stopped (via delegate callback) or the timeout expires.
-    func waitForStop(timeout: TimeInterval = 15) async {
+    public func waitForStop(timeout: TimeInterval = 15) async {
         if machine.state == .stopped { return }
         await withCheckedContinuation { cont in
             stopContinuation = cont
@@ -319,6 +498,11 @@ public class VMCtl {
     /// safely tolerate early deallocation of VZVirtualMachine.
     static func retainAfterStop(_ vm: RunningVM) {
         recentlyStopped.append(vm)
+    }
+
+    /// Returns true if a process with the given PID is alive.
+    public static func pidAlive(_ pid: Int) -> Bool {
+        kill(pid_t(pid), 0) == 0
     }
 
     /// Check for required binaries. Returns list of missing ones (empty = all good).
@@ -616,6 +800,93 @@ public class VMCtl {
         return FileHandle(fileDescriptor: sock, closeOnDealloc: true)
     }
 
+    // MARK: - Control Socket Client
+
+    /// Connects to a running VM's control socket at `<vmDir>/vm.ctl`,
+    /// sends `STOP` or `FORCE`, and blocks until the host replies with
+    /// `DONE` or the timeout expires.
+    ///
+    /// Used by the CLI `stop` command and by the GUI when stopping a VM
+    /// that was started by an external process.
+    ///
+    /// - Returns: `true` if the VM confirmed it has stopped.
+    public static func sendStopRequest(vmDir: URL, force: Bool = false,
+                                       timeout: TimeInterval = 195) -> Bool {
+        let ctlPath = vmDir.appendingPathComponent("vm.ctl").path
+        guard FileManager.default.fileExists(atPath: ctlPath) else { return false }
+
+        let sock = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard sock >= 0 else { return false }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ctlPath.withCString { cstr in
+                _ = memcpy(ptr, cstr, min(ctlPath.utf8.count, 104))
+            }
+        }
+        guard Darwin.connect(sock, withUnsafePointer(to: &addr, {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { $0 }
+        }), socklen_t(MemoryLayout<sockaddr_un>.size)) == 0 else {
+            close(sock)
+            return false
+        }
+
+        // Send command
+        let cmd = force ? "FORCE\n" : "STOP\n"
+        _ = cmd.withCString { write(sock, $0, strlen($0)) }
+
+        // Wait for the host to reply with DONE (or ERROR)
+        var pfd = pollfd(fd: sock, events: Int16(POLLIN), revents: 0)
+        let timeoutMs = Int32(clamping: Int64(timeout * 1000))
+
+        let result = poll(&pfd, 1, timeoutMs)
+        defer { close(sock) }
+
+        guard result > 0 else { return false }
+
+        var buf = [UInt8](repeating: 0, count: 256)
+        let n = read(sock, &buf, buf.count)
+        guard n > 0 else { return false }
+
+        let response = String(bytes: buf[0..<n], encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return response == "DONE"
+    }
+
+    /// Fire-and-forget variant: sends the stop command but does not wait
+    /// for the VM to finish shutting down.  Returns `true` if the command
+    /// was delivered to the control socket.
+    ///
+    /// Used by the GUI to request shutdown of an externally-started VM
+    /// without blocking the UI.
+    public static func sendStopCommand(vmDir: URL, force: Bool = false) -> Bool {
+        let ctlPath = vmDir.appendingPathComponent("vm.ctl").path
+        guard FileManager.default.fileExists(atPath: ctlPath) else { return false }
+
+        let sock = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard sock >= 0 else { return false }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ctlPath.withCString { cstr in
+                _ = memcpy(ptr, cstr, min(ctlPath.utf8.count, 104))
+            }
+        }
+        guard Darwin.connect(sock, withUnsafePointer(to: &addr, {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { $0 }
+        }), socklen_t(MemoryLayout<sockaddr_un>.size)) == 0 else {
+            close(sock)
+            return false
+        }
+
+        let cmd = force ? "FORCE\n" : "STOP\n"
+        _ = cmd.withCString { write(sock, $0, strlen($0)) }
+        close(sock)
+        return true
+    }
+
     // MARK: - VZ Configuration Builder
 
     private func buildVZConfiguration(
@@ -776,7 +1047,8 @@ public class VMCtl {
             var startedAt: String?
             var ips: [String: String] = [:]
 
-            // Check in-memory running VMs (primary source of truth)
+            // Check in-memory running VMs first (primary source of truth
+            // when this process owns the VM).
             if let running = Self.runningVMs[cfg.vm.name],
                !running.didCleanup,
                running.machine.state == .running || running.machine.state == .starting {
@@ -786,10 +1058,20 @@ public class VMCtl {
                 for net in running.networks {
                     if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
                 }
-            } else if loadState(paths.state) != nil,
-                      Self.runningVMs[cfg.vm.name] == nil {
-                // Stale state file from a previous app session
-                clearState(paths.state)
+            } else if let state = loadState(paths.state) {
+                // State file exists but no in-memory VM — check if the
+                // host process (e.g. a CLI-launched daemon) is still alive.
+                if Self.pidAlive(state.host_pid) {
+                    status = "running"
+                    pid = state.host_pid
+                    startedAt = state.started_at
+                    for net in state.networks {
+                        if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
+                    }
+                } else {
+                    // Process is dead — clean up stale state
+                    clearState(paths.state)
+                }
             }
 
             let ifaces = Dictionary(uniqueKeysWithValues: macs.map { k, v in
@@ -869,11 +1151,17 @@ public class VMCtl {
         let dir = try resolveVMDir(name)
         let paths = vmPaths(dir)
 
-        // Check not already running
+        // Check not already running (in-memory)
         if let running = Self.runningVMs[name], !running.didCleanup,
            running.machine.state == .running || running.machine.state == .starting {
             throw VMCtlError.vmAlreadyRunning(name)
         }
+
+        // Check not already running (external process via state file)
+        if let state = loadState(paths.state), Self.pidAlive(state.host_pid) {
+            throw VMCtlError.vmAlreadyRunning(name)
+        }
+
         clearState(paths.state)
         Self.runningVMs.removeValue(forKey: name)
 
@@ -983,6 +1271,8 @@ public class VMCtl {
         do {
             try await machine.start()
             log("VM '\(vmCfg.name)' started successfully")
+            // Begin accepting stop commands on the control socket
+            running.startControlListener()
         } catch {
             log("VM '\(vmCfg.name)' failed to start: \(error.localizedDescription)")
             running.cleanup()
@@ -992,62 +1282,51 @@ public class VMCtl {
 
     // MARK: stop
 
+    /// Graceful ACPI shutdown with a 180-second timeout before force-killing.
+    /// For in-process VMs only; use `sendStopRequest` or `sendStopCommand`
+    /// for VMs owned by another process.
     @MainActor
     public func stop(name: String) async throws {
-        guard let running = Self.runningVMs[name], !running.didCleanup else {
-            throw VMCtlError.vmNotRunning(name)
-        }
+         // In-process VM — use direct ACPI shutdown
+         if let running = Self.runningVMs[name], !running.didCleanup {
+             await running.performStop(force: false, acpiTimeout: 180)
+             return
+         }
 
-        let state = running.machine.state
-        guard state == .running || state == .starting else {
-            running.cleanup()
-            return
-        }
+         // External process — try the control socket
+         let dir = try resolveVMDir(name)
+         let paths = vmPaths(dir)
+         if let state = loadState(paths.state), Self.pidAlive(state.host_pid) {
+             if Self.sendStopCommand(vmDir: dir, force: false) {
+                 return
+             }
+         }
 
-        // Request graceful ACPI shutdown
-        try running.machine.requestStop()
-
-        // Wait for guestDidStop delegate to fire (which calls cleanup)
-        // Race against a timeout
-        let stopped = await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                await running.waitForStop()
-                return true
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
-                return false
-            }
-            let first = await group.next()!
-            group.cancelAll()
-            return first
-        }
-
-        if !stopped && !running.didCleanup {
-            // Timed out — force stop, but the graveyard in cleanup()
-            // will keep the object alive for Metal teardown
-            try? await running.machine.stop()
-            running.cleanup()
-        }
-    }
+         throw VMCtlError.vmNotRunning(name)
+     }
 
     // MARK: forceStop
 
+    /// Immediately powers off an in-process VM.
     @MainActor
     public func forceStop(name: String) async throws {
-        guard let running = Self.runningVMs[name], !running.didCleanup else {
-            throw VMCtlError.vmNotRunning(name)
-        }
+         // In-process VM
+         if let running = Self.runningVMs[name], !running.didCleanup {
+             await running.performStop(force: true)
+             return
+         }
 
-        let state = running.machine.state
-        guard state == .running || state == .starting else {
-            running.cleanup()
-            return
-        }
+         // External process — try the control socket
+         let dir = try resolveVMDir(name)
+         let paths = vmPaths(dir)
+         if let state = loadState(paths.state), Self.pidAlive(state.host_pid) {
+             if Self.sendStopCommand(vmDir: dir, force: true) {
+                 return
+             }
+         }
 
-        try await running.machine.stop()
-        running.cleanup()
-    }
+         throw VMCtlError.vmNotRunning(name)
+     }
 
     // MARK: create
 
