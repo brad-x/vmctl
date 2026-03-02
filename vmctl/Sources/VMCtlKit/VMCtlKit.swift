@@ -1287,22 +1287,46 @@ public class VMCtl {
     /// for VMs owned by another process.
     @MainActor
     public func stop(name: String) async throws {
-        guard let running = Self.runningVMs[name], !running.didCleanup else {
-            throw VMCtlError.vmNotRunning(name)
-        }
-        await running.performStop(force: false, acpiTimeout: 180)
-    }
+         // In-process VM — use direct ACPI shutdown
+         if let running = Self.runningVMs[name], !running.didCleanup {
+             await running.performStop(force: false, acpiTimeout: 180)
+             return
+         }
+
+         // External process — try the control socket
+         let dir = try resolveVMDir(name)
+         let paths = vmPaths(dir)
+         if let state = loadState(paths.state), Self.pidAlive(state.host_pid) {
+             if Self.sendStopCommand(vmDir: dir, force: false) {
+                 return
+             }
+         }
+
+         throw VMCtlError.vmNotRunning(name)
+     }
 
     // MARK: forceStop
 
     /// Immediately powers off an in-process VM.
     @MainActor
     public func forceStop(name: String) async throws {
-        guard let running = Self.runningVMs[name], !running.didCleanup else {
-            throw VMCtlError.vmNotRunning(name)
-        }
-        await running.performStop(force: true)
-    }
+         // In-process VM
+         if let running = Self.runningVMs[name], !running.didCleanup {
+             await running.performStop(force: true)
+             return
+         }
+
+         // External process — try the control socket
+         let dir = try resolveVMDir(name)
+         let paths = vmPaths(dir)
+         if let state = loadState(paths.state), Self.pidAlive(state.host_pid) {
+             if Self.sendStopCommand(vmDir: dir, force: true) {
+                 return
+             }
+         }
+
+         throw VMCtlError.vmNotRunning(name)
+     }
 
     // MARK: create
 
