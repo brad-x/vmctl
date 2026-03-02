@@ -24,6 +24,7 @@
 
 /* Begin PBXFileReference section */
 		A201EF132F4E343A0079AA91 /* vmctl.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = vmctl.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A212E04E2F56088200BD727B /* vmctl.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = vmctl.xcodeproj; sourceTree = "<group>"; };
 		A25DD3E72F51E49D00CFB9DD /* vmctl.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = vmctl.xcodeproj; sourceTree = "<group>"; };
 		A25DF0CE2F52277600CFB9DD /* vmctl.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = vmctl.xcodeproj; sourceTree = "<group>"; };
 		A2D071332F50B7CC000E879B /* vmctl.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = vmctl.xcodeproj; sourceTree = "<group>"; };
@@ -94,6 +95,11 @@
 			children = (
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		A212E04F2F56088200BD727B /* Products */ = {
+			isa = PBXGroup;
+			name = Products;
 			sourceTree = "<group>";
 		};
 		A25DD3E82F51E49D00CFB9DD /* Products */ = {
@@ -180,6 +186,10 @@
 				{
 					ProductGroup = A25DD3E82F51E49D00CFB9DD /* Products */;
 					ProjectRef = A25DD3E72F51E49D00CFB9DD /* vmctl.xcodeproj */;
+				},
+				{
+					ProductGroup = A212E04F2F56088200BD727B /* Products */;
+					ProjectRef = A212E04E2F56088200BD727B /* vmctl.xcodeproj */;
 				},
 				{
 					ProductGroup = A2D071342F50B7CC000E879B /* Products */;
@@ -347,6 +357,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				AUTOMATION_APPLE_EVENTS = NO;
 				"CODE_SIGN_ENTITLEMENTS[sdk=*]" = vmctl/vmctl.entitlements;
 				CODE_SIGN_STYLE = Automatic;
@@ -392,6 +403,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				AUTOMATION_APPLE_EVENTS = NO;
 				"CODE_SIGN_ENTITLEMENTS[sdk=*]" = vmctl/vmctl.entitlements;
 				CODE_SIGN_STYLE = Automatic;
