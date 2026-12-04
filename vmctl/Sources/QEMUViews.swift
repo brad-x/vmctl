@@ -191,13 +191,6 @@ struct QEMUDetailView: View {
     private var retinaOn: Bool { displayOption("retina") != "off" }
     private var cursorShown: Bool { displayOption("show-cursor") == "on" }
 
-    private var displaySummary: String {
-        var on: [String] = []
-        if isCocoa && retinaOn { on.append("Retina") }
-        if cursorShown { on.append("Cursor") }
-        return on.isEmpty ? "Standard" : on.joined(separator: ", ")
-    }
-
     private func loadOptions() async {
         let loaded = await QEMUCtl.options(vm.name)
         options = loaded
@@ -433,20 +426,19 @@ struct QEMUDetailView: View {
                 if showsWindow {
                     GridRow {
                         lbl("Display")
-                        Menu(displaySummary) {
+                        HStack(spacing: 16) {
                             if isCocoa {
                                 Toggle("Retina Mode", isOn: Binding(
                                     get: { retinaOn },
                                     set: { setDisplayOption("retina", $0 ? "on" : "off") }))
+                                    .help("One guest pixel per screen pixel")
                             }
                             Toggle("Show Cursor", isOn: Binding(
                                 get: { cursorShown },
                                 set: { setDisplayOption("show-cursor", $0 ? "on" : "off") }))
                         }
-                        .fixedSize()
-                        .frame(width: 220, alignment: .leading)
+                        .toggleStyle(.checkbox)
                         .disabled(vm.isRunning || isBusy)
-                        .help(isCocoa ? "Retina Mode: one guest pixel per screen pixel" : "")
                     }
                 }
                 GridRow {
