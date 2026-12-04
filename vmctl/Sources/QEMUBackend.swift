@@ -98,6 +98,24 @@ struct QEMUVM: Codable, Identifiable, Equatable {
         return items.compactMap { $0.text }
     }
 
+    struct Share: Hashable {
+        var tag: String
+        var path: String
+        var readOnly: Bool
+        var type: String
+    }
+
+    var shareEntries: [Share] {
+        guard case .array(let items)? = config["SHARES"] else { return [] }
+        return items.compactMap { item in
+            guard case .object(let o) = item else { return nil }
+            var ro = false
+            if case .bool(let b)? = o["READONLY"] { ro = b }
+            return Share(tag: o["TAG"]?.text ?? "", path: o["PATH"]?.text ?? "",
+                         readOnly: ro, type: o["TYPE"]?.text ?? "9p")
+        }
+    }
+
     var shares: [String] {
         guard case .array(let items)? = config["SHARES"] else { return [] }
         return items.compactMap { item in
@@ -253,6 +271,49 @@ struct QEMUCtl {
     }
 
     /// The running VM's display, through the QEMU monitor's screendump.
+    // MARK: Folders (directories under qemuctl's base path)
+
+    static func folders() async throws -> [String] {
+        let out = try await check(["folders"])
+        return try JSONDecoder().decode([String].self, from: Data(out.utf8))
+    }
+    static func makeFolder(_ path: String) async throws { try await check(["mkdir", "-i", path]) }
+    static func removeFolder(_ path: String) async throws { try await check(["rmdir", "-i", path]) }
+    static func moveFolder(_ path: String, to new: String) async throws {
+        try await check(["mvdir", "-i", path, "--to", new])
+    }
+    /// Move or rename a VM (qemuctl refuses while it runs).
+    static func moveVM(_ name: String, to new: String) async throws {
+        try await check(["edit", "-i", name, "--rename", new])
+    }
+
+    // MARK: List edits (each replaces the whole list)
+
+    static func networkFlags(_ nets: [QEMUVM.Network]) -> [String] {
+        guard !nets.isEmpty else { return ["--network", "none"] }
+        return nets.flatMap { n -> [String] in
+            var spec = "mode=\(n.mode)"
+            if n.mode == "bridged" { spec += ",bridge=\(n.bridge ?? "en0")" }
+            else { spec += ",subnet=\(n.subnet ?? "192.168.105.0/24")" }
+            if let mac = n.mac, !mac.isEmpty { spec += ",mac=\(mac)" }
+            return ["--network", spec]
+        }
+    }
+
+    /// Disks: existing ones by name, new ones with a size.
+    static func diskFlags(_ disks: [(name: String, size: String?)]) -> [String] {
+        disks.flatMap { d -> [String] in
+            ["--disk", "name=\(d.name)" + (d.size.map { ",size=\($0)" } ?? "")]
+        }
+    }
+
+    static func shareFlags(_ shares: [QEMUVM.Share]) -> [String] {
+        guard !shares.isEmpty else { return ["--share", "none"] }
+        return shares.flatMap { sh -> [String] in
+            ["--share", "type=\(sh.type),tag=\(sh.tag),path=\(sh.path),readonly=\(sh.readOnly)"]
+        }
+    }
+
     static func screenshot(_ name: String) async -> NSImage? {
         let path = NSTemporaryDirectory() + "qemuctl-shot-\(UUID().uuidString).png"
         defer { try? FileManager.default.removeItem(atPath: path) }
@@ -268,6 +329,11 @@ struct QEMUCtl {
 @MainActor
 class QEMUManager: ObservableObject {
     @Published var vms: [QEMUVM] = []
+    /// Folders under qemuctl's base path (empty ones too)
+    @Published var folders: [String] = []
+    /// Called with (old path, new path) after a VM or folder moved, so the
+    /// selection can follow it.
+    var onMoved: ((String, String) -> Void)?
     @Published var actionInProgress: String?
     @Published var lastError: String?
     /// Whether qemuctl is installed at all; the QEMU section is hidden if not.
@@ -279,6 +345,8 @@ class QEMUManager: ObservableObject {
         do {
             let list = try await QEMUCtl.list()
             if list != vms { vms = list }
+            let dirs = (try? await QEMUCtl.folders()) ?? []
+            if dirs != folders { folders = dirs }
         } catch {
             lastError = "qemuctl list failed: \(error.localizedDescription)"
         }
@@ -317,6 +385,34 @@ class QEMUManager: ObservableObject {
     func reset(_ name: String) async {
         await perform(name, settle: 0) { try await QEMUCtl.reset(name) }
     }
+
+    /// Move a VM or folder into `folder` ("" = top level). Refused while the
+    /// VM, or any VM in the folder, runs.
+    func move(_ item: String, into folder: String) async {
+        let isFolder = item.hasPrefix(QEMUManager.folderPrefix)
+        let path = isFolder ? String(item.dropFirst(QEMUManager.folderPrefix.count)) : item
+        let leaf = path.split(separator: "/").last.map(String.init) ?? path
+        let target = folder.isEmpty ? leaf : folder + "/" + leaf
+        guard target != path, !(folder + "/").hasPrefix(path + "/") else { return }
+        if !isFolder, vms.first(where: { $0.name == path })?.isRunning == true {
+            lastError = "\(path) is running: stop it before moving it"
+            return
+        }
+        if isFolder, vms.contains(where: { $0.name.hasPrefix(path + "/") && $0.isRunning }) {
+            lastError = "\(path) has running VMs: stop them before moving it"
+            return
+        }
+        var moved = false
+        await perform(path, settle: 0) {
+            if isFolder { try await QEMUCtl.moveFolder(path, to: target) }
+            else { try await QEMUCtl.moveVM(path, to: target) }
+            moved = true
+        }
+        if moved { onMoved?(path, target) }
+    }
+
+    /// Drag payload prefix for folders (VMs are dragged by name).
+    static let folderPrefix = "folder:"
 
     /// Bring the VM's QEMU window to the front. QEMU draws its own Cocoa
     /// window, so there is nothing to embed; activate its process instead.

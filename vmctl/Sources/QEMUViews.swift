@@ -17,11 +17,6 @@ struct QEMUSidebarRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(vm.leafName)
                     .font(.system(size: 13))
-                if let folder = vm.folder {
-                    Text(folder)
-                        .font(.system(size: 10))
-                        .foregroundColor(.secondary)
-                }
             }
             Spacer()
             Text(vm.architecture)
@@ -30,6 +25,7 @@ struct QEMUSidebarRow: View {
         }
         .tag(vm.id)
         .padding(.vertical, 2)
+        .draggable(vm.name)
         .contextMenu {
             if vm.isRunning {
                 Button {
@@ -74,6 +70,38 @@ struct QEMUDetailView: View {
     @State private var editGLDevice = ""
     @State private var preview: NSImage?
     @State private var hasInitialized = false
+    @State private var editNets: [EditNet] = []
+    @State private var editDisks: [EditDisk] = []
+    @State private var editShares: [EditShare] = []
+    @State private var confirmSecureBoot: Bool?
+
+    struct EditNet: Identifiable, Equatable {
+        let id = UUID()
+        var mode: String
+        var value: String       // subnet (shared) or interface (bridged)
+        var mac: String?
+        static func == (a: EditNet, b: EditNet) -> Bool {
+            a.mode == b.mode && a.value == b.value && a.mac == b.mac
+        }
+    }
+    struct EditDisk: Identifiable, Equatable {
+        let id = UUID()
+        var name: String
+        var size: String?       // only for disks to create
+        static func == (a: EditDisk, b: EditDisk) -> Bool { a.name == b.name && a.size == b.size }
+    }
+    struct EditShare: Identifiable, Equatable {
+        let id = UUID()
+        var share: QEMUVM.Share
+        static func == (a: EditShare, b: EditShare) -> Bool { a.share == b.share }
+    }
+
+    private var savedNets: [EditNet] {
+        vm.networks.map { EditNet(mode: $0.mode, value: ($0.mode == "bridged" ? $0.bridge : $0.subnet) ?? "",
+                                  mac: $0.mac) }
+    }
+    private var savedDisks: [EditDisk] { vm.disks.map { EditDisk(name: $0, size: nil) } }
+    private var savedShares: [EditShare] { vm.shareEntries.map { EditShare(share: $0) } }
 
     private var isBusy: Bool { qemu.actionInProgress == vm.name }
 
@@ -97,6 +125,9 @@ struct QEMUDetailView: View {
         editDisplay = vm.string("DISPLAY_TYPE") ?? ""
         editGraphics = vm.string("GRAPHICS_DRIVER") ?? ""
         editGLDevice = vm.string("GL_DEVICE") ?? ""
+        editNets = savedNets
+        editDisks = savedDisks
+        editShares = savedShares
     }
 
     /// Save one setting with `qemuctl edit`.
@@ -117,6 +148,20 @@ struct QEMUDetailView: View {
     private var vncDescription: String {
         guard let port = vm.string("VNC_PORT"), let n = Int(port) else { return "VNC console" }
         return "localhost:\(5900 + n)  (display :\(n))"
+    }
+
+    private var firmwareName: String {
+        switch vm.architecture {
+        case "ppc", "ppc64": return "OpenBIOS"
+        case "m68k": return "Macintosh ROM"
+        default: return vm.string("FIRMWARE_TYPE") == "bios" ? "BIOS" : "UEFI"
+        }
+    }
+
+    /// Secure Boot and TPM: UEFI x86_64 and aarch64 VMs (as qemuctl).
+    private var firmwareOptionsApply: Bool {
+        vm.string("FIRMWARE_TYPE") != "bios"
+            && (vm.architecture == "x86_64" || vm.architecture == "aarch64")
     }
 
     private var isCocoa: Bool {
@@ -166,9 +211,10 @@ struct QEMUDetailView: View {
                         launchSection
                         previewSection
                     }
+                    networkSection
                     HStack(alignment: .top, spacing: 16) {
-                        networkSection
-                        storageSection
+                        diskSection
+                        shareSection
                     }
                 }
                 .padding(24)
@@ -179,6 +225,17 @@ struct QEMUDetailView: View {
         .onAppear { initFields() }
         .onChange(of: vm.name) { _ in hasInitialized = false; initFields(); preview = nil }
         .task(id: "\(vm.name)-\(vm.isRunning)") { await previewLoop() }
+        .alert(confirmSecureBoot == true ? "Turn on Secure Boot?" : "Turn off Secure Boot?",
+               isPresented: Binding(get: { confirmSecureBoot != nil },
+                                    set: { if !$0 { confirmSecureBoot = nil } })) {
+            Button("Cancel", role: .cancel) { confirmSecureBoot = nil }
+            Button(confirmSecureBoot == true ? "Turn On" : "Turn Off") {
+                if let on = confirmSecureBoot { save([on ? "--secure_boot" : "--no-secure_boot"]) }
+                confirmSecureBoot = nil
+            }
+        } message: {
+            Text("The VM's UEFI variables are replaced with the matching template (the old file is kept as efi_vars.fd.bak), which resets its boot entries.")
+        }
     }
 
     // MARK: Header
@@ -263,7 +320,27 @@ struct QEMUDetailView: View {
                         save(["--cpu_type", editCPUType])
                     }
                 }
-                GridRow { lbl("Firmware"); Text(vm.string("FIRMWARE_TYPE") ?? "efi") }
+                GridRow { lbl("Firmware"); Text(firmwareName) }
+                if firmwareOptionsApply {
+                    GridRow {
+                        lbl("Secure Boot")
+                        Toggle("", isOn: Binding(
+                            get: { vm.bool("SECURE_BOOT") },
+                            set: { confirmSecureBoot = $0 }))
+                            .toggleStyle(.checkbox)
+                            .labelsHidden()
+                            .disabled(vm.isRunning || isBusy)
+                    }
+                    GridRow {
+                        lbl("TPM 2.0")
+                        Toggle("", isOn: Binding(
+                            get: { vm.bool("TPM2_DEVICE") },
+                            set: { save([$0 ? "--tpm" : "--no-tpm"]) }))
+                            .toggleStyle(.checkbox)
+                            .labelsHidden()
+                            .disabled(vm.isRunning || isBusy)
+                    }
+                }
                 if let pid = vm.pid {
                     GridRow { lbl("PID"); Text(String(pid)).monospacedDigit() }
                 }
@@ -436,53 +513,173 @@ struct QEMUDetailView: View {
 
     // MARK: Network & storage
 
+    private var locked: Bool { vm.isRunning || isBusy }
+
+    private func applyBar(changed: Bool, apply: @escaping () -> Void,
+                          revert: @escaping () -> Void, note: String) -> some View {
+        HStack {
+            Text(vm.isRunning ? "Stop the VM to change these" : note)
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
+            Spacer()
+            if changed {
+                Button("Revert", action: revert)
+                Button("Apply", action: apply)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+
     private var networkSection: some View {
         GroupBox("Network Interfaces") {
-            VStack(alignment: .leading, spacing: 6) {
-                if vm.networks.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                if editNets.isEmpty {
                     Text("No network").font(.system(size: 12)).foregroundColor(.secondary)
                 }
-                ForEach(Array(vm.networks.enumerated()), id: \.offset) { idx, net in
+                ForEach($editNets) { $net in
                     HStack(spacing: 8) {
-                        Text("net\(idx)").font(.system(size: 12, weight: .medium))
-                        Text(net.mode).font(.system(size: 12))
-                        Text(net.subnet ?? net.bridge ?? "")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Text(net.mac ?? "")
+                        Picker("", selection: $net.mode) {
+                            Text("Shared (NAT)").tag("shared")
+                            Text("Bridged").tag("bridged")
+                        }
+                        .labelsHidden()
+                        .frame(width: 130)
+                        .onChange(of: net.mode) { mode in
+                            net.value = mode == "bridged" ? "en0" : "192.168.105.0/24"
+                        }
+                        TextField(net.mode == "bridged" ? "Interface" : "Subnet", text: $net.value)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                            .frame(width: 170)
+                        Text(net.mac ?? "new MAC")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(.secondary)
                             .textSelection(.enabled)
+                        Spacer()
+                        Button {
+                            editNets.removeAll { $0.id == net.id }
+                        } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.plain)
                     }
+                    .disabled(locked)
                 }
-                Text("Change networks with qemuctl edit --network or the qemuctl TUI")
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
+                HStack {
+                    Button {
+                        editNets.append(EditNet(mode: "shared", value: "192.168.105.0/24", mac: nil))
+                    } label: { Label("Add Interface", systemImage: "plus.circle") }
+                    .disabled(locked)
+                    Spacer()
+                }
+                applyBar(changed: editNets != savedNets, apply: {
+                    let nets = editNets.map {
+                        QEMUVM.Network(mode: $0.mode,
+                                       subnet: $0.mode == "shared" ? $0.value : nil,
+                                       bridge: $0.mode == "bridged" ? $0.value : nil,
+                                       mac: $0.mac)
+                    }
+                    save(QEMUCtl.networkFlags(nets))
+                }, revert: { editNets = savedNets },
+                note: "Shared: vmnet NAT on that subnet. Bridged: onto a host interface (en0).")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
         }
     }
 
-    private var storageSection: some View {
-        GroupBox("Disks & Shares") {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(vm.disks, id: \.self) { d in
-                    Label(d, systemImage: "internaldrive")
-                        .font(.system(size: 12))
+    private var diskSection: some View {
+        GroupBox("Disks") {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach($editDisks) { $disk in
+                    HStack(spacing: 8) {
+                        Image(systemName: "internaldrive")
+                        if disk.size == nil {
+                            Text(disk.name).font(.system(size: 12))
+                        } else {
+                            TextField("Name", text: $disk.name)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 120)
+                            TextField("Size", text: Binding(
+                                get: { disk.size ?? "" }, set: { disk.size = $0 }))
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 60)
+                            Text("new").font(.system(size: 10)).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Button {
+                            editDisks.removeAll { $0.id == disk.id }
+                        } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.plain)
+                        .disabled(editDisks.count <= 1)
+                    }
+                    .disabled(locked)
                 }
-                ForEach(vm.shares, id: \.self) { s in
-                    Label(s, systemImage: "folder")
-                        .font(.system(size: 12))
-                }
-                if vm.disks.isEmpty && vm.shares.isEmpty {
-                    Text("None").font(.system(size: 12)).foregroundColor(.secondary)
-                }
+                Button {
+                    editDisks.append(EditDisk(name: "disk\(editDisks.count)", size: "32G"))
+                } label: { Label("Add Disk", systemImage: "plus.circle") }
+                .disabled(locked)
+                applyBar(changed: editDisks != savedDisks, apply: {
+                    save(QEMUCtl.diskFlags(editDisks.map { ($0.name, $0.size) }))
+                }, revert: { editDisks = savedDisks },
+                note: "Removing a disk keeps its file in the VM folder.")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
         }
+    }
+
+    private var shareSection: some View {
+        GroupBox("Shared Folders (9p)") {
+            VStack(alignment: .leading, spacing: 8) {
+                if editShares.isEmpty {
+                    Text("None").font(.system(size: 12)).foregroundColor(.secondary)
+                }
+                ForEach($editShares) { $sh in
+                    HStack(spacing: 8) {
+                        TextField("Tag", text: $sh.share.tag)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 80)
+                        Text(sh.share.path.isEmpty ? "Choose a folder" : sh.share.path)
+                            .font(.system(size: 11, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundColor(.secondary)
+                        Button("…") {
+                            if let path = chooseFolder() { sh.share.path = path }
+                        }
+                        Toggle("RO", isOn: $sh.share.readOnly)
+                            .toggleStyle(.checkbox)
+                            .help("Read-only")
+                        Spacer()
+                        Button {
+                            editShares.removeAll { $0.id == sh.id }
+                        } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.plain)
+                    }
+                    .disabled(locked)
+                }
+                Button {
+                    if let path = chooseFolder() {
+                        editShares.append(EditShare(share: QEMUVM.Share(
+                            tag: "share\(editShares.count)", path: path, readOnly: false, type: "9p")))
+                    }
+                } label: { Label("Add Folder…", systemImage: "plus.circle") }
+                .disabled(locked)
+                applyBar(changed: editShares != savedShares, apply: {
+                    save(QEMUCtl.shareFlags(editShares.map(\.share)))
+                }, revert: { editShares = savedShares },
+                note: "Guest: mount -t 9p -o trans=virtio TAG /mnt")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+        }
+    }
+
+    private func chooseFolder() -> String? {
+        let p = NSOpenPanel()
+        p.canChooseFiles = false
+        p.canChooseDirectories = true
+        p.allowsMultipleSelection = false
+        return p.runModal() == .OK ? p.url?.path : nil
     }
 
     // MARK: Helpers
@@ -529,11 +726,18 @@ struct QEMUCreateView: View {
     @State private var subnet = "192.168.105.0/24"
     @State private var bridge = "en0"
     @State private var hvdbt = true
+    @State private var secureBoot = false
+    @State private var tpm = false
     @State private var isCreating = false
     @State private var errorMessage: String?
 
     private var hvdbtApplies: Bool {
         QEMUCreateView.hostArch == "aarch64" && architecture == "x86_64"
+    }
+
+    /// Secure Boot and TPM: UEFI x86_64 and aarch64 VMs
+    private var uefi: Bool {
+        architecture == "aarch64" || (architecture == "x86_64" && firmware == "efi")
     }
 
     private var isValid: Bool {
@@ -579,6 +783,10 @@ struct QEMUCreateView: View {
                     if hvdbtApplies {
                         Toggle("HybridHypervisor x86 engine", isOn: $hvdbt)
                     }
+                    if uefi {
+                        Toggle("Secure Boot", isOn: $secureBoot)
+                        Toggle("TPM 2.0", isOn: $tpm)
+                    }
                 }
                 Section("Network") {
                     Picker("Mode", selection: $networkMode) {
@@ -620,7 +828,7 @@ struct QEMUCreateView: View {
             }
             .padding()
         }
-        .frame(width: 440, height: 560)
+        .frame(width: 440, height: 620)
     }
 
     private func create() {
@@ -633,6 +841,10 @@ struct QEMUCreateView: View {
                      "--disk", "name=root,size=\(disk)G"]
         if architecture == "x86_64" { flags += ["--firmware_type", firmware] }
         if hvdbtApplies { flags.append(hvdbt ? "--hvdbt" : "--no-hvdbt") }
+        if uefi {
+            flags.append(secureBoot ? "--secure_boot" : "--no-secure_boot")
+            flags.append(tpm ? "--tpm" : "--no-tpm")
+        }
         switch networkMode {
         case "shared":
             let net = subnet.isEmpty ? "192.168.105.0/24" : subnet
