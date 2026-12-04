@@ -36,10 +36,10 @@ networked QEMU VMs vmnet-helper with passwordless sudo, as for vfkit VMs.
 
 ## Requirements
 
-- macOS 13+
+- macOS 15+ for the GUI app (the CLI builds for macOS 13+)
 - [vfkit](https://github.com/crc-org/vfkit) installed at `/opt/vfkit/bin/vfkit`
-- [vmnet-helper](https://github.com/lima-vm/socket_vmnet) installed at `/opt/vmnet-helper/bin/vmnet-helper`
-- Passwordless sudo configured for `vmnet-helper` (or willingness to enter password)
+- [vmnet-helper](https://github.com/nirs/vmnet-helper) at `/opt/vmnet-helper/bin` or `/opt/local/bin` (MacPorts: `sudo port install vmnet-helper` from macports-custom)
+- macOS 15 and earlier: passwordless sudo for `vmnet-helper` (the MacPorts port installs the rule); macOS 26 and later run it without sudo
 
 ## Installation
 
