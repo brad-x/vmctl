@@ -510,15 +510,25 @@ public class VMCtl {
         var missing: [String] = []
         vmnetHelperBin = findVmnetHelper()
         if vmnetHelperBin == nil {
-            missing.append("vmnet-helper (install via: brew install vmnet-helper)")
+            missing.append("vmnet-helper (MacPorts: sudo port install vmnet-helper; or https://github.com/nirs/vmnet-helper)")
         }
         return missing
     }
 
+    /// vmnet-helper needs root (sudo) on macOS 15 and earlier; from macOS 26
+    /// it runs as the user and must not be run with sudo.
+    public static var vmnetHelperNeedsRoot: Bool {
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26
+    }
+
     private static func findVmnetHelper() -> String? {
+        // Root-owned locations first: on macOS 15 and earlier the helper
+        // runs as root through sudo.
         let knownPaths = [
             "/opt/vmnet-helper/bin/vmnet-helper",
+            "/opt/local/bin/vmnet-helper",
             "/usr/local/bin/vmnet-helper",
+            "/opt/homebrew/opt/vmnet-helper/libexec/vmnet-helper",
             "/opt/homebrew/bin/vmnet-helper",
         ]
         for p in knownPaths {
@@ -1216,8 +1226,14 @@ public class VMCtl {
             }
 
             let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-            proc.arguments = args
+            if Self.vmnetHelperNeedsRoot {
+                // -n: fail rather than wait for a password nobody can type
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+                proc.arguments = ["-n"] + args
+            } else {
+                proc.executableURL = URL(fileURLWithPath: helperBin)
+                proc.arguments = Array(args.dropFirst())
+            }
             proc.standardOutput = logFH
             proc.standardError = logFH
             proc.environment = env
