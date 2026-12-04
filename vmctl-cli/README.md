@@ -22,15 +22,18 @@ Key features:
 
 When [qemuctl](https://git.brad-x.com/brad/qemuctl) is installed (`~/.local/bin`, `/opt/local/bin`,
 `/usr/local/bin` or `/opt/homebrew/bin`), the app shows its VMs in a **QEMU** section of the
-sidebar, next to the Virtualization-framework VMs, and can create, start, stop, reset and
-power them off, attach ISOs, and change their memory, CPUs, display and device settings.
+sidebar, next to the Virtualization-framework VMs, in qemuctl's folders (e.g. `Linux/Gentoo`
+under a Linux folder). It can create, start, stop, reset and power them off, attach ISOs,
+change their memory, CPUs, display and device settings, networks, disks, shared folders,
+Secure Boot and TPM, create and rename folders, and move VMs and folders by dragging them
+(not while a VM involved is running).
 
 qemuctl stays the engine: the app runs its CLI (`list --json`, `start --detach`, `edit`,
 `screenshot`, …) and never builds QEMU command lines itself, so the qemuctl TUI and CLI see
 the same VMs and settings. QEMU draws its own display window; **Show Display** brings it to
 the front, and the detail pane shows a live picture of the screen.
 
-Requirements: qemuctl with JSON output and detached start (qemuctl PRs #32–#34), and for
+Requirements: qemuctl with JSON output, detached start, folders and Secure Boot/TPM (qemuctl PRs #32–#37), and for
 networked QEMU VMs vmnet-helper with passwordless sudo, as for vfkit VMs.
 `QEMUCTL_PATH=/path/to/qemuctl` in the app's environment overrides the search (development).
 

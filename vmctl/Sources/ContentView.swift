@@ -215,11 +215,7 @@ struct SidebarView: View {
                 }
             }
             if qemu.available {
-                Section("QEMU") {
-                    ForEach(qemu.vms) { vm in
-                        QEMUSidebarRow(vm: vm, qemu: qemu)
-                    }
-                }
+                QEMUSidebarSection(qemu: qemu)
             }
         }
         .listStyle(.sidebar)
@@ -1239,6 +1235,17 @@ struct ContentView: View {
             QEMUCreateView(qemu: qemu, selection: $manager.selectedVM)
         }
         .task {
+            // Keep the selection on a QEMU VM that moved (itself or its folder)
+            qemu.onMoved = { [weak manager] old, new in
+                guard let manager, let sel = manager.selectedVM,
+                      sel.hasPrefix("qemu:") else { return }
+                let name = String(sel.dropFirst("qemu:".count))
+                if name == old {
+                    manager.selectedVM = QEMUVM.tag(for: new)
+                } else if name.hasPrefix(old + "/") {
+                    manager.selectedVM = QEMUVM.tag(for: new + name.dropFirst(old.count))
+                }
+            }
             missingDeps = VMCtl.resolveDependencies()
             if !missingDeps.isEmpty {
                 showMissingAlert = true
