@@ -16,6 +16,23 @@ Key features:
 - **Extra disks** — attach additional sparse disk images
 - **Daemon monitoring** — background thread watches vfkit and cleans up on exit
 - **GUI app** — native macOS SwiftUI interface using the same VMCtlKit library
+- **QEMU VMs in the GUI** — the app also lists and runs [qemuctl](https://git.brad-x.com/brad/qemuctl) VMs (see below)
+
+## QEMU VMs in the GUI app
+
+When [qemuctl](https://git.brad-x.com/brad/qemuctl) is installed (`~/.local/bin`, `/opt/local/bin`,
+`/usr/local/bin` or `/opt/homebrew/bin`), the app shows its VMs in a **QEMU** section of the
+sidebar, next to the Virtualization-framework VMs, and can create, start, stop, reset and
+power them off, attach ISOs, and change their memory, CPUs, display and device settings.
+
+qemuctl stays the engine: the app runs its CLI (`list --json`, `start --detach`, `edit`,
+`screenshot`, …) and never builds QEMU command lines itself, so the qemuctl TUI and CLI see
+the same VMs and settings. QEMU draws its own display window; **Show Display** brings it to
+the front, and the detail pane shows a live picture of the screen.
+
+Requirements: qemuctl with JSON output and detached start (qemuctl PRs #32–#34), and for
+networked QEMU VMs vmnet-helper with passwordless sudo, as for vfkit VMs.
+`QEMUCTL_PATH=/path/to/qemuctl` in the app's environment overrides the search (development).
 
 ## Requirements
 

@@ -203,11 +203,37 @@ class VMWindowDelegate: NSObject, NSWindowDelegate {
 
 struct SidebarView: View {
     @ObservedObject var manager: VMManager
+    @ObservedObject var qemu: QEMUManager
     @State private var vmToDelete: String?
     @State private var showDeleteConfirm = false
 
     var body: some View {
-        List(manager.vms, selection: $manager.selectedVM) { vm in
+        List(selection: $manager.selectedVM) {
+            Section("Virtualization") {
+                ForEach(manager.vms) { vm in
+                    vzRow(vm)
+                }
+            }
+            if qemu.available {
+                Section("QEMU") {
+                    ForEach(qemu.vms) { vm in
+                        QEMUSidebarRow(vm: vm, qemu: qemu)
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .alert("Delete VM", isPresented: $showDeleteConfirm, presenting: vmToDelete) { name in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                Task { await manager.delete(name) }
+            }
+        } message: { name in
+            Text("Are you sure you want to delete \"\(name)\"? This will permanently remove the VM directory and all disk images. This cannot be undone.")
+        }
+    }
+
+    private func vzRow(_ vm: VMEntry) -> some View {
             HStack(spacing: 8) {
                 Circle()
                     .fill(vm.isRunning ? Color.green : Color.gray.opacity(0.4))
@@ -246,16 +272,6 @@ struct SidebarView: View {
                     Label("Delete…", systemImage: "trash")
                 }
             }
-        }
-        .listStyle(.sidebar)
-        .alert("Delete VM", isPresented: $showDeleteConfirm, presenting: vmToDelete) { name in
-            Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) {
-                Task { await manager.delete(name) }
-            }
-        } message: { name in
-            Text("Are you sure you want to delete \"\(name)\"? This will permanently remove the VM directory and all disk images. This cannot be undone.")
-        }
     }
 }
 
@@ -1158,29 +1174,40 @@ struct CreateVMView: View {
 
 struct ContentView: View {
     @StateObject private var manager = VMManager()
+    @StateObject private var qemu = QEMUManager()
     @State private var autoRefreshTask: Task<Void, Never>?
     @State private var missingDeps: [String] = []
     @State private var showMissingAlert = false
     @State private var showCreateSheet = false
+    @State private var showQEMUCreateSheet = false
+
+    private func refreshAll() async {
+        await manager.refresh()
+        await qemu.refresh()
+    }
 
     var body: some View {
         NavigationSplitView {
             VStack(spacing: 0) {
-                SidebarView(manager: manager)
+                SidebarView(manager: manager, qemu: qemu)
                 Divider()
                 HStack {
-                    Button {
-                        showCreateSheet = true
+                    Menu {
+                        Button("New Virtualization VM…") { showCreateSheet = true }
+                        Button("New QEMU VM…") { showQEMUCreateSheet = true }
+                            .disabled(!qemu.available)
                     } label: {
                         Image(systemName: "plus")
                     }
-                    .buttonStyle(.plain)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
                     .help("Create new VM")
 
                     Spacer()
 
                     Button {
-                        Task { await manager.refresh() }
+                        Task { await refreshAll() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -1193,7 +1220,10 @@ struct ContentView: View {
             }
             .frame(minWidth: 180)
         } detail: {
-            if let name = manager.selectedVM,
+            if let vm = qemu.vm(tag: manager.selectedVM) {
+                QEMUDetailView(vm: vm, qemu: qemu)
+                    .id(vm.id)
+            } else if let name = manager.selectedVM,
                let vm = manager.vms.first(where: { $0.name == name }) {
                 DetailView(vm: vm, manager: manager)
                     .id(vm.name)
@@ -1205,14 +1235,17 @@ struct ContentView: View {
         .sheet(isPresented: $showCreateSheet) {
             CreateVMView(manager: manager)
         }
+        .sheet(isPresented: $showQEMUCreateSheet) {
+            QEMUCreateView(qemu: qemu, selection: $manager.selectedVM)
+        }
         .task {
             missingDeps = VMCtl.resolveDependencies()
             if !missingDeps.isEmpty {
                 showMissingAlert = true
             }
-            await manager.refresh()
+            await refreshAll()
             if manager.selectedVM == nil {
-                manager.selectedVM = manager.vms.first?.name
+                manager.selectedVM = manager.vms.first?.name ?? qemu.vms.first?.id
             }
         }
         .onAppear { startAutoRefresh() }
@@ -1224,7 +1257,9 @@ struct ContentView: View {
         }
         .overlay(alignment: .bottom) {
             if let err = manager.lastError {
-                errorBanner(err)
+                errorBanner(err) { manager.lastError = nil }
+            } else if let err = qemu.lastError {
+                errorBanner(err) { qemu.lastError = nil }
             }
         }
     }
@@ -1234,12 +1269,12 @@ struct ContentView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
                 guard !Task.isCancelled else { break }
-                await manager.refresh()
+                await refreshAll()
             }
         }
     }
 
-    private func errorBanner(_ msg: String) -> some View {
+    private func errorBanner(_ msg: String, dismiss: @escaping () -> Void) -> some View {
         HStack {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundColor(.yellow)
@@ -1247,7 +1282,7 @@ struct ContentView: View {
                 .font(.system(size: 12))
                 .lineLimit(2)
             Spacer()
-            Button("Dismiss") { manager.lastError = nil }
+            Button("Dismiss") { dismiss() }
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .medium))
         }
