@@ -523,10 +523,12 @@ public class VMCtl {
 
     private static func findVmnetHelper() -> String? {
         // Root-owned locations first: on macOS 15 and earlier the helper
-        // runs as root through sudo.
+        // runs as root through sudo. MacPorts before the upstream
+        // installer's /opt/vmnet-helper, which may be an older release
+        // without macOS 26 support.
         let knownPaths = [
-            "/opt/vmnet-helper/bin/vmnet-helper",
             "/opt/local/bin/vmnet-helper",
+            "/opt/vmnet-helper/bin/vmnet-helper",
             "/usr/local/bin/vmnet-helper",
             "/opt/homebrew/opt/vmnet-helper/libexec/vmnet-helper",
             "/opt/homebrew/bin/vmnet-helper",
