@@ -13,10 +13,18 @@ echo "==> Building vmctl-cli (universal binary)..."
 cd "$CLI_DIR"
 swift build -c release --arch x86_64 --arch arm64
 
+# SwiftPM's output directory differs between Xcode releases
+# (.build/apple/... in Xcode 26, .build/out/... in Xcode 27); the app's Copy
+# Files phase expects .build/apple/Products/Release/vmctl-cli.
+BUILT_BIN="$(swift build -c release --arch x86_64 --arch arm64 --show-bin-path)/vmctl-cli"
 CLI_BIN="$CLI_DIR/.build/apple/Products/Release/vmctl-cli"
-if [ ! -f "$CLI_BIN" ]; then
-    echo "ERROR: vmctl-cli binary not found at $CLI_BIN"
+if [ ! -f "$BUILT_BIN" ]; then
+    echo "ERROR: vmctl-cli binary not found at $BUILT_BIN"
     exit 1
+fi
+if [ "$BUILT_BIN" != "$CLI_BIN" ]; then
+    mkdir -p "$(dirname "$CLI_BIN")"
+    cp "$BUILT_BIN" "$CLI_BIN"
 fi
 echo "    vmctl-cli built: $(file "$CLI_BIN" | sed 's/.*: //')"
 
