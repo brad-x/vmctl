@@ -581,6 +581,12 @@ struct Create: ParsableCommand {
             help: "Extra disk as name:size (repeatable), e.g. data:32G")
     var extraDisk: [String] = []
 
+    @Flag(help: "Create a macOS guest and install macOS into it (Apple silicon)")
+    var macos = false
+
+    @Option(help: "Restore image (.ipsw) for --macos (default: the newest one this Mac supports, downloaded to ~/.vfkit/.ipsw)")
+    var ipsw: String?
+
     func run() throws {
         let nets: [NetworkConfig]? = network.isEmpty
             ? nil
@@ -599,10 +605,43 @@ struct Create: ParsableCommand {
                 )
             }
 
+        if macos {
+            guard extras == nil else {
+                throw VMCtlError.configError("--extra-disk isn't supported with --macos yet")
+            }
+            try createMacOS(networks: nets)
+            return
+        }
+        guard ipsw == nil else { throw VMCtlError.configError("--ipsw needs --macos") }
+
         let ctl = VMCtl()
         try ctl.create(name: name, cpus: cpus, memory: memory, disk: disk,
                        networks: nets, extraDisks: extras)
         print("VM '\(name)' created in ~/.vfkit/\(name)")
         print("Start with: vmctl start \(name)")
+    }
+
+    /// Runs the install on the main actor (Virtualization.framework needs the
+    /// main queue) and exits when it's done.
+    private func createMacOS(networks: [NetworkConfig]?) throws {
+        #if arch(arm64)
+        let (name, cpus, memory, disk, ipsw) = (self.name, self.cpus, self.memory, self.disk, self.ipsw)
+        Task { @MainActor in
+            do {
+                try await VMCtl().createMacOS(
+                    name: name, cpus: cpus, memory: memory, disk: disk,
+                    networks: networks, ipsw: ipsw) { print($0); fflush(stdout) }
+                print("VM '\(name)' created in ~/.vfkit/\(name)")
+                print("Finish Setup Assistant with: vmctl start \(name) --gui")
+                Darwin.exit(0)
+            } catch {
+                fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                Darwin.exit(1)
+            }
+        }
+        dispatchMain()
+        #else
+        throw VMCtlError.configError("macOS guests need a Mac with Apple silicon")
+        #endif
     }
 }
