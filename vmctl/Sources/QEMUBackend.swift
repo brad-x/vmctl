@@ -133,6 +133,24 @@ struct QEMUVM: Codable, Identifiable, Equatable {
     }
 }
 
+/// What `qemuctl options` offers for one VM: the TUI's graphics devices,
+/// the CPU models of its QEMU binary and the host's Metal GPUs.
+struct QEMUOptions: Decodable {
+    struct Choice: Decodable, Hashable {
+        let label: String
+        let value: String
+    }
+    let graphicsDrivers: [Choice]
+    let cpuModels: [Choice]
+    let glDevices: [Choice]
+
+    enum CodingKeys: String, CodingKey {
+        case graphicsDrivers = "graphics_drivers"
+        case cpuModels = "cpu_models"
+        case glDevices = "gl_devices"
+    }
+}
+
 enum Host {
     /// Apple silicon, also when this app runs under Rosetta (where
     /// #if arch(arm64) would say otherwise).
@@ -272,6 +290,13 @@ struct QEMUCtl {
 
     /// The running VM's display, through the QEMU monitor's screendump.
     // MARK: Folders (directories under qemuctl's base path)
+
+    /// Choices for the detail view's menus (`qemuctl options -i`); nil when
+    /// this qemuctl predates the command.
+    static func options(_ name: String) async -> QEMUOptions? {
+        guard let out = try? await check(["options", "-i", name]) else { return nil }
+        return try? JSONDecoder().decode(QEMUOptions.self, from: Data(out.utf8))
+    }
 
     static func folders() async throws -> [String] {
         let out = try await check(["folders"])
