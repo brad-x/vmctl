@@ -68,6 +68,8 @@ struct QEMUDetailView: View {
     @State private var editDisplay = ""
     @State private var editGraphics = ""
     @State private var editGLDevice = ""
+    @State private var options: QEMUOptions?
+    @State private var graphicsOther = false
     @State private var preview: NSImage?
     @State private var hasInitialized = false
     @State private var editNets: [EditNet] = []
@@ -168,18 +170,41 @@ struct QEMUDetailView: View {
         editDisplay.isEmpty || editDisplay.hasPrefix("cocoa")
     }
 
-    /// retina=off in DISPLAY_TYPE (see QEMU's -display cocoa,retina=off).
-    private var retinaOff: Bool {
-        editDisplay.split(separator: ",").contains("retina=off")
+    /// The value of one option in DISPLAY_TYPE (e.g. "show-cursor" in
+    /// cocoa,show-cursor=off), or nil when it isn't set.
+    private func displayOption(_ key: String) -> String? {
+        editDisplay.split(separator: ",").dropFirst()
+            .first { $0.hasPrefix(key + "=") }
+            .map { String($0.dropFirst(key.count + 1)) }
     }
 
-    private func setRetinaOff(_ off: Bool) {
+    private func setDisplayOption(_ key: String, _ value: String) {
         var parts = editDisplay.split(separator: ",").map(String.init)
-            .filter { !$0.hasPrefix("retina=") }
         if parts.isEmpty { parts = ["cocoa"] }
-        if off { parts.append("retina=off") }
+        parts = [parts[0]] + parts.dropFirst().filter { !$0.hasPrefix(key + "=") } + [key + "=" + value]
         editDisplay = parts.joined(separator: ",")
         save(["--display_type", editDisplay])
+    }
+
+    /// Retina is on unless retina=off (QEMU's cocoa display); the cursor
+    /// shows only with show-cursor=on.
+    private var retinaOn: Bool { displayOption("retina") != "off" }
+    private var cursorShown: Bool { displayOption("show-cursor") == "on" }
+
+    private var displaySummary: String {
+        var on: [String] = []
+        if isCocoa && retinaOn { on.append("Retina") }
+        if cursorShown { on.append("Cursor") }
+        return on.isEmpty ? "Standard" : on.joined(separator: ", ")
+    }
+
+    private func loadOptions() async {
+        let loaded = await QEMUCtl.options(vm.name)
+        options = loaded
+        if let loaded {
+            graphicsOther = !editGraphics.isEmpty
+                && !loaded.graphicsDrivers.contains { $0.value == editGraphics }
+        }
     }
 
     var body: some View {
@@ -224,6 +249,7 @@ struct QEMUDetailView: View {
         }
         .onAppear { initFields() }
         .onChange(of: vm.name) { _ in hasInitialized = false; initFields(); preview = nil }
+        .task(id: vm.name) { await loadOptions() }
         .task(id: "\(vm.name)-\(vm.isRunning)") { await previewLoop() }
         .alert(confirmSecureBoot == true ? "Turn on Secure Boot?" : "Turn off Secure Boot?",
                isPresented: Binding(get: { confirmSecureBoot != nil },
@@ -316,8 +342,24 @@ struct QEMUDetailView: View {
                 }
                 GridRow {
                     lbl("CPU model")
-                    field($editCPUType, width: 140, placeholder: "default") {
-                        save(["--cpu_type", editCPUType])
+                    if let options {
+                        choiceMenu(options.cpuModels, width: 220, selection: Binding(
+                            get: { editCPUType },
+                            set: { editCPUType = $0; save(["--cpu_type", $0]) }))
+                    } else {
+                        field($editCPUType, width: 140, placeholder: "default") {
+                            save(["--cpu_type", editCPUType])
+                        }
+                    }
+                }
+                if vm.hvdbtApplies {
+                    GridRow {
+                        lbl("x86 engine")
+                        Toggle("HybridHypervisor (qemu-hvdbt)", isOn: Binding(
+                            get: { vm.bool("HVDBT_ENGINE") },
+                            set: { save([$0 ? "--hvdbt" : "--no-hvdbt"]) }))
+                            .toggleStyle(.checkbox)
+                            .disabled(vm.isRunning || isBusy)
                     }
                 }
                 GridRow { lbl("Firmware"); Text(firmwareName) }
@@ -391,33 +433,61 @@ struct QEMUDetailView: View {
                 if showsWindow {
                     GridRow {
                         lbl("Display")
-                        field($editDisplay, width: 200, placeholder: "cocoa") {
-                            save(["--display_type", editDisplay])
+                        Menu(displaySummary) {
+                            if isCocoa {
+                                Toggle("Retina Mode", isOn: Binding(
+                                    get: { retinaOn },
+                                    set: { setDisplayOption("retina", $0 ? "on" : "off") }))
+                            }
+                            Toggle("Show Cursor", isOn: Binding(
+                                get: { cursorShown },
+                                set: { setDisplayOption("show-cursor", $0 ? "on" : "off") }))
                         }
+                        .fixedSize()
+                        .frame(width: 220, alignment: .leading)
+                        .disabled(vm.isRunning || isBusy)
+                        .help(isCocoa ? "Retina Mode: one guest pixel per screen pixel" : "")
                     }
                 }
                 GridRow {
                     lbl("Graphics")
-                    field($editGraphics, width: 200, placeholder: "default") {
-                        save(["--graphics_driver", editGraphics])
+                    if let options {
+                        VStack(alignment: .leading, spacing: 6) {
+                            choiceMenu(options.graphicsDrivers, width: 220, other: true, selection: Binding(
+                                get: { graphicsOther ? Self.otherTag : editGraphics },
+                                set: { v in
+                                    if v == Self.otherTag {
+                                        graphicsOther = true
+                                    } else {
+                                        graphicsOther = false
+                                        editGraphics = v
+                                        save(["--graphics_driver", v])
+                                    }
+                                }))
+                            if graphicsOther {
+                                field($editGraphics, width: 220, placeholder: "device,option=value") {
+                                    save(["--graphics_driver", editGraphics])
+                                }
+                            }
+                        }
+                    } else {
+                        field($editGraphics, width: 200, placeholder: "default") {
+                            save(["--graphics_driver", editGraphics])
+                        }
                     }
                 }
                 if showsWindow && graphicsIsGL {
                     GridRow {
                         lbl("GL device")
-                        field($editGLDevice, width: 200, placeholder: "any GPU") {
-                            save(["--gl_device", editGLDevice])
+                        if let options {
+                            choiceMenu(options.glDevices, width: 220, selection: Binding(
+                                get: { editGLDevice },
+                                set: { editGLDevice = $0; save(["--gl_device", $0]) }))
+                        } else {
+                            field($editGLDevice, width: 200, placeholder: "any GPU") {
+                                save(["--gl_device", editGLDevice])
+                            }
                         }
-                    }
-                }
-                if showsWindow && isCocoa {
-                    GridRow {
-                        lbl("Retina")
-                        Toggle("One guest pixel per screen pixel", isOn: Binding(
-                            get: { !retinaOff },
-                            set: { setRetinaOff(!$0) }))
-                            .toggleStyle(.checkbox)
-                            .disabled(vm.isRunning || isBusy)
                     }
                 }
                 GridRow {
@@ -427,16 +497,6 @@ struct QEMUDetailView: View {
                         set: { save([$0 ? "--usb_tablet" : "--no-usb_tablet"]) }))
                         .toggleStyle(.checkbox)
                         .disabled(vm.isRunning || isBusy)
-                }
-                if vm.hvdbtApplies {
-                    GridRow {
-                        lbl("x86 engine")
-                        Toggle("HybridHypervisor (qemu-hvdbt)", isOn: Binding(
-                            get: { vm.bool("HVDBT_ENGINE") },
-                            set: { save([$0 ? "--hvdbt" : "--no-hvdbt"]) }))
-                            .toggleStyle(.checkbox)
-                            .disabled(vm.isRunning || isBusy)
-                    }
                 }
             }
             .padding(8)
@@ -689,6 +749,28 @@ struct QEMUDetailView: View {
             .font(.system(size: 12))
             .foregroundColor(.secondary)
             .gridColumnAlignment(.trailing)
+    }
+
+    private static let otherTag = "\u{1}other"
+
+    /// A popup menu over qemuctl's choices. A saved value it doesn't list
+    /// (another host's GPU, a hand-edited vm.yml) stays as its own item.
+    private func choiceMenu(_ choices: [QEMUOptions.Choice], width: CGFloat, other: Bool = false,
+                            selection: Binding<String>) -> some View {
+        let current = selection.wrappedValue
+        let unlisted = current != Self.otherTag && !choices.contains { $0.value == current }
+        return Picker("", selection: selection) {
+            ForEach(choices, id: \.self) { Text($0.label).tag($0.value) }
+            if unlisted { Text(current).tag(current) }
+            if other {
+                Divider()
+                Text("Other…").tag(Self.otherTag)
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .frame(width: width, alignment: .leading)
+        .disabled(vm.isRunning || isBusy)
     }
 
     /// A text field that saves on Return; read-only while the VM runs.
