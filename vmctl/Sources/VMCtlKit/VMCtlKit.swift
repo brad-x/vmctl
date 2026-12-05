@@ -40,11 +40,15 @@ public struct VMSettings: Codable {
     public var cpus: Int
     public var memory_mb: Int
     public var disk: String
+    /// EFI variable store, or a macOS guest's auxiliary storage
     public var efi_store: String
+    /// "macos" for a macOS guest; absent for Linux/EFI guests
+    public var os: String?
 
-    public init(name: String, cpus: Int, memory_mb: Int, disk: String, efi_store: String) {
+    public init(name: String, cpus: Int, memory_mb: Int, disk: String, efi_store: String,
+                os: String? = nil) {
         self.name = name; self.cpus = cpus; self.memory_mb = memory_mb
-        self.disk = disk; self.efi_store = efi_store
+        self.disk = disk; self.efi_store = efi_store; self.os = os
     }
 }
 
@@ -1253,14 +1257,29 @@ public class VMCtl {
         }
 
         // Build Virtualization.framework configuration
-        let vzConfig = try buildVZConfiguration(
-            vmCfg: vmCfg, diskURL: diskURL, efiURL: efiURL,
-            networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
-            sharedFolders: cfg.shared_folders ?? [],
-            extraDisks: cfg.extra_disks ?? [], vmDir: dir,
-            iso: iso, gui: gui, displayWidth: displayWidth, displayHeight: displayHeight,
-            logFH: logFH
-        )
+        let vzConfig: VZVirtualMachineConfiguration
+        if vmCfg.isMacOS {
+            #if arch(arm64)
+            vzConfig = try buildMacConfiguration(
+                vmCfg: vmCfg, vmDir: dir, diskURL: diskURL,
+                networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
+                sharedFolders: cfg.shared_folders ?? [],
+                extraDisks: cfg.extra_disks ?? [],
+                iso: iso, displayWidth: displayWidth, displayHeight: displayHeight)
+            #else
+            for net in networkInfos where net.process.isRunning { net.process.terminate() }
+            throw VMCtlError.configError("macOS guests need a Mac with Apple silicon")
+            #endif
+        } else {
+            vzConfig = try buildVZConfiguration(
+                vmCfg: vmCfg, diskURL: diskURL, efiURL: efiURL,
+                networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
+                sharedFolders: cfg.shared_folders ?? [],
+                extraDisks: cfg.extra_disks ?? [], vmDir: dir,
+                iso: iso, gui: gui, displayWidth: displayWidth, displayHeight: displayHeight,
+                logFH: logFH
+            )
+        }
 
         log("Creating VZVirtualMachine: cpus=\(vmCfg.cpus), memory=\(vmCfg.memory_mb)MB, gui=\(gui)")
 
@@ -1270,7 +1289,7 @@ public class VMCtl {
         let running = RunningVM(
             machine: machine, name: vmCfg.name,
             startedAt: ISO8601DateFormatter().string(from: Date()),
-            hasDisplay: gui,
+            hasDisplay: gui || vmCfg.isMacOS,
             hasStaticResolution: displayWidth != nil && displayHeight != nil,
             networks: networkInfos.map {
                 RunningVM.NetworkInfo(name: $0.name, mac: $0.mac,
