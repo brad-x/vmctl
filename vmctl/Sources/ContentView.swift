@@ -8,6 +8,8 @@ import Virtualization
 @MainActor
 class VMManager: ObservableObject {
     @Published var vms: [VMEntry] = []
+    /// Folders under ~/.vmctl (empty ones too), shared with the QEMU VMs
+    @Published var folders: [String] = []
     @Published var selectedVM: String?
     @Published var isLoading = false
     @Published var actionInProgress: String?
@@ -29,6 +31,8 @@ class VMManager: ObservableObject {
         defer { isLoading = false }
         do {
             vms = try vmctl.list()
+            let dirs = VMCtl.scan().folders
+            if dirs != folders { folders = dirs }
         } catch {
             lastError = "Failed to list VMs: \(error.localizedDescription)"
         }
@@ -208,14 +212,21 @@ struct SidebarView: View {
     @State private var showDeleteConfirm = false
 
     var body: some View {
+        let library = VMLibrary(manager: manager, qemu: qemu)
         List(selection: $manager.selectedVM) {
-            Section("Virtualization") {
-                ForEach(manager.vms) { vm in
-                    vzRow(vm)
-                }
+            FolderedSection(title: "Virtualization", vms: manager.vms,
+                            folders: FolderNode<VMEntry>.shown(manager.folders, mine: manager.vms.map(\.folder),
+                                                               others: qemu.vms.map(\.folder)),
+                            library: library) { vm in
+                vzRow(vm)
             }
             if qemu.available {
-                QEMUSidebarSection(qemu: qemu)
+                FolderedSection(title: "QEMU", vms: qemu.vms,
+                                folders: FolderNode<QEMUVM>.shown(manager.folders, mine: qemu.vms.map(\.folder),
+                                                                  others: manager.vms.map(\.folder)),
+                                library: library) { vm in
+                    QEMUSidebarRow(vm: vm, qemu: qemu)
+                }
             }
         }
         .listStyle(.sidebar)
@@ -239,6 +250,7 @@ struct SidebarView: View {
             }
             .tag(vm.name)
             .padding(.vertical, 4)
+            .draggable(VMLibrary.vzPrefix + vm.name)
             .contextMenu {
                 if vm.isRunning {
                     Button {

@@ -232,7 +232,8 @@ struct QEMUCtl {
             DispatchQueue.global(qos: .userInitiated).async {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: bin)
-                proc.arguments = args
+                // Same tree as the Virtualization VMs (also qemuctl's default)
+                proc.arguments = ["-b", VMCtl.vmctlHome.path] + args
                 proc.environment = environment
                 proc.standardInput = FileHandle.nullDevice
                 let out = Pipe(), err = Pipe()
@@ -309,10 +310,6 @@ struct QEMUCtl {
         return try? JSONDecoder().decode(QEMUOptions.self, from: Data(out.utf8))
     }
 
-    static func folders() async throws -> [String] {
-        let out = try await check(["folders"])
-        return try JSONDecoder().decode([String].self, from: Data(out.utf8))
-    }
     static func makeFolder(_ path: String) async throws { try await check(["mkdir", "-i", path]) }
     static func removeFolder(_ path: String) async throws { try await check(["rmdir", "-i", path]) }
     static func moveFolder(_ path: String, to new: String) async throws {
@@ -365,8 +362,6 @@ struct QEMUCtl {
 @MainActor
 class QEMUManager: ObservableObject {
     @Published var vms: [QEMUVM] = []
-    /// Folders under qemuctl's base path (empty ones too)
-    @Published var folders: [String] = []
     /// Called with (old path, new path) after a VM or folder moved, so the
     /// selection can follow it.
     var onMoved: ((String, String) -> Void)?
@@ -381,8 +376,6 @@ class QEMUManager: ObservableObject {
         do {
             let list = try await QEMUCtl.list()
             if list != vms { vms = list }
-            let dirs = (try? await QEMUCtl.folders()) ?? []
-            if dirs != folders { folders = dirs }
         } catch {
             lastError = "qemuctl list failed: \(error.localizedDescription)"
         }
@@ -421,34 +414,6 @@ class QEMUManager: ObservableObject {
     func reset(_ name: String) async {
         await perform(name, settle: 0) { try await QEMUCtl.reset(name) }
     }
-
-    /// Move a VM or folder into `folder` ("" = top level). Refused while the
-    /// VM, or any VM in the folder, runs.
-    func move(_ item: String, into folder: String) async {
-        let isFolder = item.hasPrefix(QEMUManager.folderPrefix)
-        let path = isFolder ? String(item.dropFirst(QEMUManager.folderPrefix.count)) : item
-        let leaf = path.split(separator: "/").last.map(String.init) ?? path
-        let target = folder.isEmpty ? leaf : folder + "/" + leaf
-        guard target != path, !(folder + "/").hasPrefix(path + "/") else { return }
-        if !isFolder, vms.first(where: { $0.name == path })?.isRunning == true {
-            lastError = "\(path) is running: stop it before moving it"
-            return
-        }
-        if isFolder, vms.contains(where: { $0.name.hasPrefix(path + "/") && $0.isRunning }) {
-            lastError = "\(path) has running VMs: stop them before moving it"
-            return
-        }
-        var moved = false
-        await perform(path, settle: 0) {
-            if isFolder { try await QEMUCtl.moveFolder(path, to: target) }
-            else { try await QEMUCtl.moveVM(path, to: target) }
-            moved = true
-        }
-        if moved { onMoved?(path, target) }
-    }
-
-    /// Drag payload prefix for folders (VMs are dragged by name).
-    static let folderPrefix = "folder:"
 
     /// Bring the VM's QEMU window to the front. QEMU draws its own Cocoa
     /// window, so there is nothing to embed; activate its process instead.

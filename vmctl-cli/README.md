@@ -4,7 +4,7 @@ A lightweight CLI and GUI for managing [vfkit](https://github.com/crc-org/vfkit)
 
 ## Overview
 
-vmctl manages the full lifecycle of vfkit-based VMs — creation, startup, shutdown, and status monitoring. Each VM is stored as a self-contained directory under `~/.vfkit/` with a YAML configuration, disk images, and persistent MAC addresses.
+vmctl manages the full lifecycle of vfkit-based VMs — creation, startup, shutdown, and status monitoring. Each VM is stored as a self-contained directory under `~/.vmctl/` (in folders if you like) with a YAML configuration, disk images, and persistent MAC addresses.
 
 Key features:
 
@@ -22,8 +22,9 @@ Key features:
 
 When [qemuctl](https://git.brad-x.com/brad/qemuctl) is installed (`~/.local/bin`, `/opt/local/bin`,
 `/usr/local/bin` or `/opt/homebrew/bin`), the app shows its VMs in a **QEMU** section of the
-sidebar, next to the Virtualization-framework VMs, in qemuctl's folders (e.g. `Linux/Gentoo`
-under a Linux folder). It can create, start, stop, reset and power them off, attach ISOs,
+sidebar, next to the Virtualization-framework VMs. Both kinds live in `~/.vmctl` and share
+its folders (e.g. `Linux/Gentoo` under a Linux folder); each section shows the folders holding
+its own VMs, plus empty ones. VMs of both kinds and folders are moved by dragging them. It can create, start, stop, reset and power them off, attach ISOs,
 change their memory, CPUs, display and device settings, networks, disks, shared folders,
 Secure Boot and TPM, create and rename folders, and move VMs and folders by dragging them
 (not while a VM involved is running).
@@ -33,9 +34,25 @@ qemuctl stays the engine: the app runs its CLI (`list --json`, `start --detach`,
 the same VMs and settings. QEMU draws its own display window; **Show Display** brings it to
 the front, and the detail pane shows a live picture of the screen.
 
-Requirements: qemuctl with JSON output, detached start, folders and Secure Boot/TPM (qemuctl PRs #32–#37), and for
+Requirements: qemuctl with JSON output, detached start, folders and Secure Boot/TPM (qemuctl PRs #32–#37),
+`~/.vmctl` as its home (the app passes `-b ~/.vmctl`; qemuctl defaults to it since the PR that skips vmctl's VMs), and for
 networked QEMU VMs vmnet-helper with passwordless sudo, as for vfkit VMs.
 `QEMUCTL_PATH=/path/to/qemuctl` in the app's environment overrides the search (development).
+
+### Moving from ~/.vfkit and ~/.qemuctl
+
+Earlier versions kept vmctl's VMs in `~/.vfkit` and qemuctl's in `~/.qemuctl`. Nothing moves
+them automatically. Stop every VM, quit the app, then:
+
+```sh
+mkdir -p ~/.vmctl
+mv -n ~/.vfkit/* ~/.vmctl/ && rmdir ~/.vfkit
+mv -n ~/.qemuctl/* ~/.vmctl/ && rmdir ~/.qemuctl
+```
+
+`mv -n` never overwrites: a VM with the same name in both stays behind (and `rmdir` fails), so rename one and move it then.
+Downloaded macOS restore images move from `~/.vfkit/.ipsw` to `~/.vmctl/.ipsw` the same way
+(`mv ~/.vfkit/.ipsw ~/.vmctl/` before the `rmdir`).
 
 ## Requirements
 
@@ -144,10 +161,13 @@ Gentoo               stopped             10     16384    eth0       02:72:f4:9c:
 
 ## VM Directory Structure
 
-Each VM lives in `~/.vfkit/<name>/`:
+VMs live in `~/.vmctl` (`VMCTL_HOME` overrides it), shared with qemuctl: a directory holding
+`vm.yaml` is a vmctl VM, one holding `vm.yml` a qemuctl VM, and any other directory is a
+folder. A VM can be in a folder (`~/.vmctl/Linux/myvm`); `vmctl start myvm` finds it by its
+name in any folder. New VMs start at the top level. Each VM looks like:
 
 ```
-~/.vfkit/myvm/
+~/.vmctl/myvm/
 ├── vm.yaml              # VM configuration
 ├── vm.uuid              # Unique VM identifier
 ├── vm.state             # Runtime state (when running)
