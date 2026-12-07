@@ -50,6 +50,12 @@ struct QEMUSidebarRow: View {
                     Label("Start", systemImage: "play.fill")
                 }
             }
+            Divider()
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: vm.dir)])
+            } label: {
+                Label("Show in Finder", systemImage: "folder")
+            }
         }
     }
 }
@@ -220,20 +226,16 @@ struct QEMUDetailView: View {
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    HStack(alignment: .top, spacing: 16) {
-                        instanceSection
-                        displaySection
-                    }
-                    if vm.isRunning {
-                        launchSection
-                        previewSection
-                    }
+                DetailColumns {
+                    if vm.isRunning { previewSection }
+                    instanceSection
+                    bootSection
+                    if vm.isRunning { launchSection }
+                } right: {
+                    displaySection
                     networkSection
-                    HStack(alignment: .top, spacing: 16) {
-                        diskSection
-                        shareSection
-                    }
+                    diskSection
+                    shareSection
                 }
                 .padding(24)
             }
@@ -348,13 +350,28 @@ struct QEMUDetailView: View {
                 if vm.hvdbtApplies {
                     GridRow {
                         lbl("x86 engine")
-                        Toggle("HybridHypervisor (qemu-hvdbt)", isOn: Binding(
+                        Toggle("HybridHypervisor", isOn: Binding(
                             get: { vm.bool("HVDBT_ENGINE") },
                             set: { save([$0 ? "--hvdbt" : "--no-hvdbt"]) }))
                             .toggleStyle(.checkbox)
+                            .help("Run x86 code through the HybridHypervisor engine (qemu-hvdbt)")
                             .disabled(vm.isRunning || isBusy)
                     }
                 }
+                if let pid = vm.pid {
+                    GridRow { lbl("PID"); Text(String(pid)).monospacedDigit() }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+        }
+    }
+
+    // MARK: Boot
+
+    private var bootSection: some View {
+        GroupBox("Boot") {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
                 GridRow { lbl("Firmware"); Text(firmwareName) }
                 if firmwareOptionsApply {
                     GridRow {
@@ -376,17 +393,8 @@ struct QEMUDetailView: View {
                             .disabled(vm.isRunning || isBusy)
                     }
                 }
-                if let pid = vm.pid {
-                    GridRow { lbl("PID"); Text(String(pid)).monospacedDigit() }
-                }
-                GridRow {
-                    lbl("Directory")
-                    Text(vm.dir)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(.secondary)
-                        .textSelection(.enabled)
-                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
         }
     }
@@ -491,6 +499,7 @@ struct QEMUDetailView: View {
                         .disabled(vm.isRunning || isBusy)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
         }
     }
@@ -499,12 +508,12 @@ struct QEMUDetailView: View {
 
     private var launchSection: some View {
         GroupBox("CD-ROM") {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 if vm.isRunning {
                     TextField("ISO path…", text: $isoPath)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12, design: .monospaced))
-                        .frame(maxWidth: 300)
+                        .frame(minWidth: 60, maxWidth: 300)
                     Button("Browse…") { browseISO() }
                     Button("Attach") {
                         Task { await qemu.perform(vm.name, settle: 0) { try await QEMUCtl.attach(vm.name, iso: isoPath) } }
@@ -589,31 +598,39 @@ struct QEMUDetailView: View {
                     Text("No network").font(.system(size: 12)).foregroundColor(.secondary)
                 }
                 ForEach($editNets) { $net in
-                    HStack(spacing: 8) {
-                        Picker("", selection: $net.mode) {
-                            Text("Shared (NAT)").tag("shared")
-                            Text("Bridged").tag("bridged")
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Picker("", selection: $net.mode) {
+                                Text("Shared (NAT)").tag("shared")
+                                Text("Bridged").tag("bridged")
+                            }
+                            .labelsHidden()
+                            .frame(width: 130)
+                            .onChange(of: net.mode) { mode in
+                                net.value = mode == "bridged" ? "en0" : "192.168.105.0/24"
+                            }
+                            TextField(net.mode == "bridged" ? "Interface" : "Subnet", text: $net.value)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                                .frame(maxWidth: 170)
+                            Spacer()
+                            Button {
+                                editNets.removeAll { $0.id == net.id }
+                            } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.plain)
                         }
-                        .labelsHidden()
-                        .frame(width: 130)
-                        .onChange(of: net.mode) { mode in
-                            net.value = mode == "bridged" ? "en0" : "192.168.105.0/24"
+                        .disabled(locked)
+                        HStack(spacing: 8) {
+                            Text(net.mac ?? "new MAC")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .textSelection(.enabled)
+                            Spacer()
+                            if vm.isRunning, let nic = editNets.firstIndex(where: { $0.id == net.id }) {
+                                linkToggle(nic)
+                            }
                         }
-                        TextField(net.mode == "bridged" ? "Interface" : "Subnet", text: $net.value)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                            .frame(width: 170)
-                        Text(net.mac ?? "new MAC")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(.secondary)
-                            .textSelection(.enabled)
-                        Spacer()
-                        Button {
-                            editNets.removeAll { $0.id == net.id }
-                        } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(.plain)
                     }
-                    .disabled(locked)
                 }
                 HStack {
                     Button {
@@ -636,6 +653,23 @@ struct QEMUDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
         }
+    }
+
+    /// Plug the NIC's cable in or out while the VM runs (`qemuctl link`);
+    /// not saved, so the next start has it connected again.
+    private func linkToggle(_ nic: Int) -> some View {
+        Toggle("Connected", isOn: Binding(
+            get: { !(vm.linksDown ?? []).contains(nic) },
+            set: { up in
+                Task {
+                    await qemu.perform(vm.name, settle: 0) { try await QEMUCtl.link(vm.name, nic: nic, up: up) }
+                }
+            }))
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .disabled(isBusy || vm.linksDown == nil)
+            .help(vm.linksDown == nil ? "Needs a newer qemuctl"
+                                      : "Connect or disconnect this interface until the VM stops")
     }
 
     private var diskSection: some View {
