@@ -21,10 +21,12 @@ Key features:
 ## QEMU VMs in the GUI app
 
 When [qemuctl](https://git.brad-x.com/brad/qemuctl) is installed (`~/.local/bin`, `/opt/local/bin`,
-`/usr/local/bin` or `/opt/homebrew/bin`), the app shows its VMs in a **QEMU** section of the
-sidebar, next to the Virtualization-framework VMs. Both kinds live in `~/.vmctl` and share
-its folders (e.g. `Linux/Gentoo` under a Linux folder); each section shows the folders holding
-its own VMs, plus empty ones. VMs of both kinds and folders are moved by dragging them. It can create, start, stop, reset and power them off, attach ISOs,
+`/usr/local/bin` or `/opt/homebrew/bin`), the app shows its VMs in the sidebar alongside the
+Virtualization-framework VMs, in one tree: both kinds live in `~/.vmctl` and share its
+folders (e.g. `Linux/Gentoo` under a Linux folder). A badge on each VM says what runs it:
+**VZ** (Virtualization.framework), **HVF** (QEMU on Hypervisor.framework, the Mac's own
+architecture), **HVDBT** (QEMU with the HybridHypervisor x86 engine) or **TCG** (QEMU
+emulating). VMs of both kinds and folders are moved by dragging them. It can create, start, stop, reset and power them off, attach ISOs,
 change their memory, CPUs, display and device settings, networks, disks, shared folders,
 Secure Boot and TPM, create and rename folders, and move VMs and folders by dragging them
 (not while a VM involved is running).

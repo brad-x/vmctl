@@ -19,9 +19,7 @@ struct QEMUSidebarRow: View {
                     .font(.system(size: 13))
             }
             Spacer()
-            Text(vm.architecture)
-                .font(.system(size: 9, weight: .medium, design: .monospaced))
-                .foregroundColor(.secondary)
+            HypervisorBadge(hypervisor: Hypervisor(vm), detail: vm.architecture)
         }
         .tag(vm.id)
         .padding(.vertical, 2)
