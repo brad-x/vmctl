@@ -367,7 +367,7 @@ class QEMUManager: ObservableObject {
     var onMoved: ((String, String) -> Void)?
     @Published var actionInProgress: String?
     @Published var lastError: String?
-    /// Whether qemuctl is installed at all; the QEMU section is hidden if not.
+    /// Whether qemuctl is installed at all; without it the sidebar has no QEMU VMs.
     @Published var available = QEMUCtl.binary != nil
 
     func refresh() async {

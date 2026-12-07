@@ -213,19 +213,13 @@ struct SidebarView: View {
 
     var body: some View {
         let library = VMLibrary(manager: manager, qemu: qemu)
+        let vms = manager.vms.map(SidebarVM.vz) + (qemu.available ? qemu.vms.map(SidebarVM.qemu) : [])
         List(selection: $manager.selectedVM) {
-            FolderedSection(title: "Virtualization", vms: manager.vms,
-                            folders: FolderNode<VMEntry>.shown(manager.folders, mine: manager.vms.map(\.folder),
-                                                               others: qemu.vms.map(\.folder)),
-                            library: library) { vm in
-                vzRow(vm)
-            }
-            if qemu.available {
-                FolderedSection(title: "QEMU", vms: qemu.vms,
-                                folders: FolderNode<QEMUVM>.shown(manager.folders, mine: qemu.vms.map(\.folder),
-                                                                  others: manager.vms.map(\.folder)),
-                                library: library) { vm in
-                    QEMUSidebarRow(vm: vm, qemu: qemu)
+            FolderedSection(title: "Virtual Machines", vms: vms, folders: manager.folders,
+                            library: library) { item in
+                switch item {
+                case .vz(let vm): vzRow(vm)
+                case .qemu(let vm): QEMUSidebarRow(vm: vm, qemu: qemu)
                 }
             }
         }
@@ -247,6 +241,8 @@ struct SidebarView: View {
                     .frame(width: 8, height: 8)
                 Text(vm.name)
                     .font(.system(size: 13))
+                Spacer()
+                HypervisorBadge(hypervisor: .vz)
             }
             .tag(vm.name)
             .padding(.vertical, 4)
@@ -1224,7 +1220,9 @@ struct ContentView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
             }
-            .frame(minWidth: 180)
+            .frame(minWidth: 250)
+            // Room for a nested VM's name beside its hypervisor badge
+            .navigationSplitViewColumnWidth(min: 250, ideal: 280)
         } detail: {
             if let vm = qemu.vm(tag: manager.selectedVM) {
                 QEMUDetailView(vm: vm, qemu: qemu)

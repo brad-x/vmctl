@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// A VM as the sidebar's folder trees see it. Both kinds live in the same
-/// folders under ~/.vmctl; each sidebar section shows its own kind.
+/// A VM as the sidebar's folder tree sees it. Both kinds live in the same
+/// folders under ~/.vmctl, side by side in one tree.
 protocol FolderedVM: Identifiable {
     /// The folder it's in ("Classic/Mac"), nil at the top level.
     var folder: String? { get }
@@ -12,20 +12,111 @@ protocol FolderedVM: Identifiable {
 extension QEMUVM: FolderedVM { var sortName: String { leafName } }
 extension VMEntry: FolderedVM { var sortName: String { name } }
 
-/// A folder under ~/.vmctl, with the folders and VMs (of one kind) in it.
+/// A sidebar VM of either kind.
+enum SidebarVM: FolderedVM {
+    case vz(VMEntry)
+    case qemu(QEMUVM)
+
+    /// Prefixed: the two kinds may share a name.
+    var id: String {
+        switch self {
+        case .vz(let vm): return "vz:" + vm.name
+        case .qemu(let vm): return vm.id
+        }
+    }
+    var folder: String? {
+        switch self {
+        case .vz(let vm): return vm.folder
+        case .qemu(let vm): return vm.folder
+        }
+    }
+    var sortName: String {
+        switch self {
+        case .vz(let vm): return vm.sortName
+        case .qemu(let vm): return vm.sortName
+        }
+    }
+    var isRunning: Bool {
+        switch self {
+        case .vz(let vm): return vm.isRunning
+        case .qemu(let vm): return vm.isRunning
+        }
+    }
+}
+
+/// What runs a VM, shown as a badge on its sidebar row.
+enum Hypervisor {
+    case vz, hvf, hvdbt, tcg
+
+    /// qemuctl asks for `-accel hvf -accel tcg`, and QEMU takes HVF only
+    /// for the Mac's own architecture; the hvdbt engine runs x86 on Apple
+    /// silicon when HVDBT_ENGINE is on.
+    init(_ vm: QEMUVM) {
+        if vm.architecture == Host.architecture || (!Host.isAppleSilicon && vm.architecture == "i386") {
+            self = .hvf
+        } else if vm.hvdbtApplies && vm.bool("HVDBT_ENGINE") {
+            self = .hvdbt
+        } else {
+            self = .tcg
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .vz: return "VZ"
+        case .hvf: return "QEMU-HVF"
+        case .hvdbt: return "QEMU-HVDBT"
+        case .tcg: return "QEMU-TCG"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .vz: return "Virtualization.framework"
+        case .hvf: return "QEMU on Hypervisor.framework"
+        case .hvdbt: return "QEMU with the HybridHypervisor x86 engine"
+        case .tcg: return "QEMU, emulated (TCG)"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .vz: return .blue
+        case .hvf: return .green
+        case .hvdbt: return .orange
+        case .tcg: return .gray
+        }
+    }
+}
+
+struct HypervisorBadge: View {
+    let hypervisor: Hypervisor
+    /// Added to the tooltip (a QEMU VM's architecture)
+    var detail: String? = nil
+
+    var body: some View {
+        Text(hypervisor.label)
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundColor(hypervisor.color)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(hypervisor.color.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
+            .fixedSize() // the name gives way, not the badge
+            .help(detail.map { hypervisor.help + ", " + $0 } ?? hypervisor.help)
+    }
+}
+
+/// A folder under ~/.vmctl, with the folders and VMs in it.
 struct FolderNode<VM: FolderedVM>: Identifiable {
     let path: String        // e.g. "Classic/Mac"
-    /// Both sections show the same folders in one List: their rows need
-    /// different ids, or the outline mixes them up.
-    let scope: String
-    var id: String { scope + ":" + path }
+    var id: String { path }
     var name: String { String(path.split(separator: "/").last ?? Substring(path)) }
     var folders: [FolderNode<VM>]
     var vms: [VM]
 
     /// The tree for one level: folders and VMs directly under `prefix`
     /// ("" = the top level).
-    static func level(_ prefix: String, scope: String, folders: [String], vms: [VM])
+    static func level(_ prefix: String, folders: [String], vms: [VM])
         -> (folders: [FolderNode<VM>], vms: [VM]) {
         // Folders that VMs are in count even if the listing missed them
         var all = Set(folders)
@@ -43,25 +134,16 @@ struct FolderNode<VM: FolderedVM>: Identifiable {
             $0.localizedStandardCompare($1) == .orderedAscending
         }
         let nodes = childFolders.map { path -> FolderNode<VM> in
-            let sub = level(path, scope: scope, folders: folders, vms: vms)
-            return FolderNode(path: path, scope: scope, folders: sub.folders, vms: sub.vms)
+            let sub = level(path, folders: folders, vms: vms)
+            return FolderNode(path: path, folders: sub.folders, vms: sub.vms)
         }
         let leaves = vms.filter { ($0.folder ?? "") == prefix }
             .sorted { $0.sortName.localizedStandardCompare($1.sortName) == .orderedAscending }
         return (nodes, leaves)
     }
-
-    /// The folders a section shows: those holding its own VMs, and empty
-    /// ones; not those holding only the other kind's VMs.
-    static func shown(_ all: [String], mine: [String?], others: [String?]) -> [String] {
-        func holds(_ f: String, _ folders: [String?]) -> Bool {
-            folders.contains { $0.map { $0 == f || $0.hasPrefix(f + "/") } ?? false }
-        }
-        return all.filter { holds($0, mine) || !holds($0, others) }
-    }
 }
 
-/// Folder and move actions for both sections. Folder changes go through
+/// Folder and move actions for VMs of both kinds. Folder changes go through
 /// qemuctl when it's installed (it renames its VMs along with their folders);
 /// VMCtlKit does them otherwise.
 @MainActor
@@ -187,11 +269,11 @@ private enum FolderPrompt: Identifiable {
     }
 }
 
-/// One sidebar section (Virtualization or QEMU): its VMs in their folders.
+/// The sidebar's one section: every VM in its folder.
 struct FolderedSection<VM: FolderedVM, Row: View>: View {
     let title: String
     let vms: [VM]
-    /// Folders to show (see FolderNode.shown)
+    /// Every folder under ~/.vmctl, empty ones too
     let folders: [String]
     let library: VMLibrary
     @ViewBuilder let row: (VM) -> Row
@@ -201,7 +283,7 @@ struct FolderedSection<VM: FolderedVM, Row: View>: View {
     @State private var promptText = ""
 
     var body: some View {
-        let top = FolderNode.level("", scope: title, folders: folders, vms: vms)
+        let top = FolderNode.level("", folders: folders, vms: vms)
         let occupied = library.occupied
         Section {
             ForEach(top.folders) { node in
