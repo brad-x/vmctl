@@ -261,6 +261,11 @@ struct SidebarView: View {
                     }
                 }
                 Divider()
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: vm.dir)])
+                } label: {
+                    Label("Show in Finder", systemImage: "folder")
+                }
                 Button(role: .destructive) {
                     vmToDelete = vm.name
                     showDeleteConfirm = true
@@ -495,13 +500,6 @@ struct DetailView: View {
                         lbl("Started")
                         Text(s).font(.system(size: 12, design: .monospaced))
                     }
-                }
-                GridRow {
-                    lbl("Directory")
-                    Text(vm.dir)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(.secondary)
-                        .textSelection(.enabled)
                 }
             }
             .padding(8)
@@ -1298,5 +1296,29 @@ struct ContentView: View {
         .cornerRadius(8)
         .padding()
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
+
+/// A detail view's sections in two independent columns, each a stack of
+/// boxes filled top to bottom, so a box that grows never leaves a gap beside
+/// the box next to it. Below `minWidth` the right column goes under the left.
+struct DetailColumns<Left: View, Right: View>: View {
+    @ViewBuilder let left: Left
+    @ViewBuilder let right: Right
+    var minWidth: CGFloat = 720
+
+    @State private var width: CGFloat = 0
+
+    var body: some View {
+        let layout = width >= minWidth
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 24))
+        layout {
+            VStack(alignment: .leading, spacing: 24) { left }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
+            VStack(alignment: .leading, spacing: 24) { right }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }

@@ -54,7 +54,15 @@ struct QEMUVM: Codable, Identifiable, Equatable {
     let pid: Int?
     let dir: String
     let architecture: String
+    /// NICs disconnected with `qemuctl link --down` in the running QEMU;
+    /// nil from a qemuctl without the link command.
+    let linksDown: [Int]?
     let config: [String: JSONValue]
+
+    enum CodingKeys: String, CodingKey {
+        case name, state, pid, dir, architecture, config
+        case linksDown = "links_down"
+    }
 
     /// Sidebar selection tag; prefixed so it can't collide with a
     /// Virtualization-framework VM of the same name.
@@ -278,6 +286,9 @@ struct QEMUCtl {
         try await check(["attach", "-i", name, "--cdrom", iso])
     }
     static func detach(_ name: String) async throws { try await check(["detach", "-i", name]) }
+    static func link(_ name: String, nic: Int, up: Bool) async throws {
+        try await check(["link", "-i", name, "--nic", String(nic), up ? "--up" : "--down"])
+    }
 
     /// `qemuctl edit -i NAME <flags>`; flags as qemuctl spells them.
     static func edit(_ name: String, _ flags: [String]) async throws {
