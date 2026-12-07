@@ -64,9 +64,9 @@ enum Hypervisor {
     var label: String {
         switch self {
         case .vz: return "VZ"
-        case .hvf: return "HVF"
-        case .hvdbt: return "HVDBT"
-        case .tcg: return "TCG"
+        case .hvf: return "QEMU-HVF"
+        case .hvdbt: return "QEMU-HVDBT"
+        case .tcg: return "QEMU-TCG"
         }
     }
 
@@ -101,6 +101,7 @@ struct HypervisorBadge: View {
             .padding(.horizontal, 4)
             .padding(.vertical, 1)
             .background(hypervisor.color.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
+            .fixedSize() // the name gives way, not the badge
             .help(detail.map { hypervisor.help + ", " + $0 } ?? hypervisor.help)
     }
 }

@@ -1220,7 +1220,9 @@ struct ContentView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
             }
-            .frame(minWidth: 180)
+            .frame(minWidth: 250)
+            // Room for a nested VM's name beside its hypervisor badge
+            .navigationSplitViewColumnWidth(min: 250, ideal: 280)
         } detail: {
             if let vm = qemu.vm(tag: manager.selectedVM) {
                 QEMUDetailView(vm: vm, qemu: qemu)
