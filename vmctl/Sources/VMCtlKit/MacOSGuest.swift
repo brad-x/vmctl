@@ -18,11 +18,11 @@ extension VMCtl {
     static let macMachineIdentifier = "machine-identifier"
 
     /// Where restore images downloaded by `create --macos` are kept.
-    public static var ipswCache: URL { vfkitHome.appendingPathComponent(".ipsw") }
+    public static var ipswCache: URL { vmctlHome.appendingPathComponent(".ipsw") }
 
     /// Creates a macOS VM and installs macOS into it from `ipsw` (a local
     /// .ipsw), or from the newest restore image Apple supports on this host,
-    /// downloaded to ~/.vfkit/.ipsw. The VM directory is removed again if the
+    /// downloaded to ~/.vmctl/.ipsw. The VM directory is removed again if the
     /// install fails.
     @MainActor
     public func createMacOS(
@@ -30,10 +30,8 @@ extension VMCtl {
         networks: [NetworkConfig]? = nil, ipsw: String? = nil,
         progress: @escaping (String) -> Void
     ) async throws {
-        let vmDir = Self.vfkitHome.appendingPathComponent(name)
-        guard !FileManager.default.fileExists(atPath: vmDir.path) else {
-            throw VMCtlError.vmAlreadyExists(name)
-        }
+        try checkNewName(name)
+        let vmDir = Self.vmctlHome.appendingPathComponent(name)
         let memMB = try Self.parseSizeMiB(memory)
         let rootBytes = try Self.parseSizeBytes(disk)
         let nets = networks ?? [NetworkSpec.defaultShared]

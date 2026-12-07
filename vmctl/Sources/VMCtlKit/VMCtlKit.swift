@@ -108,6 +108,8 @@ public struct VMEntry: Codable, Identifiable {
     public let memory_mb: Int?
     public let interfaces: [String: InterfaceInfo]
     public let shared_folders: [SharedFolderConfig]?
+    /// The folder under ~/.vmctl it's in ("Linux"), nil at the top level.
+    public let folder: String?
 
     public struct InterfaceInfo: Codable {
         public let mac: String
@@ -131,10 +133,12 @@ public struct VMEntry: Codable, Identifiable {
 
     public init(name: String, dir: String, status: String, pid: Int?,
                 started_at: String?, cpus: Int?, memory_mb: Int?,
-                interfaces: [String: InterfaceInfo], shared_folders: [SharedFolderConfig]?) {
+                interfaces: [String: InterfaceInfo], shared_folders: [SharedFolderConfig]?,
+                folder: String? = nil) {
         self.name = name; self.dir = dir; self.status = status; self.pid = pid
         self.started_at = started_at; self.cpus = cpus; self.memory_mb = memory_mb
         self.interfaces = interfaces; self.shared_folders = shared_folders
+        self.folder = folder
     }
 }
 
@@ -417,7 +421,7 @@ public enum VMCtlError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .vmNotFound(let n): return "VM '\(n)' not found in ~/.vfkit"
+        case .vmNotFound(let n): return "VM '\(n)' not found in \(VMCtl.vmctlHome.path)"
         case .vmAlreadyExists(let n): return "VM '\(n)' already exists"
         case .vmAlreadyRunning(let n): return "VM '\(n)' is already running"
         case .vmNotRunning(let n): return "VM '\(n)' is not running"
@@ -481,9 +485,54 @@ extension StringProtocol {
 // MARK: - VMCtl
 
 public class VMCtl {
-    public static var vfkitHome: URL {
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? "/Users/\(NSUserName())"
-        return URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".vfkit")
+    /// Where VMs live: ~/.vmctl ($VMCTL_HOME overrides it), shared with
+    /// qemuctl. A VM is a directory holding vm.yaml anywhere in the tree;
+    /// directories that aren't VMs (of either kind) are folders.
+    public static var vmctlHome: URL {
+        let env = ProcessInfo.processInfo.environment
+        if let dir = env["VMCTL_HOME"], !dir.isEmpty {
+            return URL(fileURLWithPath: NSString(string: dir).expandingTildeInPath, isDirectory: true)
+        }
+        let home = env["HOME"] ?? "/Users/\(NSUserName())"
+        return URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".vmctl")
+    }
+
+    /// The VM directories and folders under `vmctlHome`, in name order.
+    /// Folders are paths relative to it ("Linux/Old"). The walk doesn't enter
+    /// VM directories (ours or qemuctl's), hidden directories or symlinks.
+    public static func scan() -> (vms: [URL], folders: [String]) {
+        let fm = FileManager.default
+        var vms: [URL] = []
+        var folders: [String] = []
+        func walk(_ dir: URL, _ rel: String) {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
+            for name in names.sorted() where !name.hasPrefix(".") {
+                let url = dir.appendingPathComponent(name)
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { continue }
+                if fm.fileExists(atPath: url.appendingPathComponent("vm.yaml").path) {
+                    vms.append(url)
+                    continue
+                }
+                let isLink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+                let isQEMU = fm.fileExists(atPath: url.appendingPathComponent("vm.yml").path)
+                    || fm.fileExists(atPath: url.appendingPathComponent(name + ".yml").path)
+                guard !isLink, !isQEMU else { continue }
+                let path = rel.isEmpty ? name : rel + "/" + name
+                folders.append(path)
+                walk(url, path)
+            }
+        }
+        walk(vmctlHome, "")
+        return (vms, folders)
+    }
+
+    /// The folder a VM directory is in ("Linux"), nil at the top level.
+    public static func folder(of dir: URL) -> String? {
+        let base = vmctlHome.standardizedFileURL.pathComponents
+        let parts = dir.standardizedFileURL.deletingLastPathComponent().pathComponents
+        guard parts.count > base.count, Array(parts.prefix(base.count)) == base else { return nil }
+        return parts.dropFirst(base.count).joined(separator: "/")
     }
 
     /// Resolved path to vmnet-helper
@@ -565,25 +614,87 @@ public class VMCtl {
         public let vmID: String
     }
 
+    /// A VM's directory, by its name (vm.yaml's name, in any folder) or by
+    /// its path ("Linux/Debian").
     public func resolveVMDir(_ name: String) throws -> URL {
-        let home = Self.vfkitHome
-        let direct = home.appendingPathComponent(name)
+        let direct = Self.vmctlHome.appendingPathComponent(name)
         if FileManager.default.fileExists(atPath: direct.appendingPathComponent("vm.yaml").path) {
             return direct
         }
-        if let dirs = try? FileManager.default.contentsOfDirectory(
-            at: home, includingPropertiesForKeys: nil
-        ) {
-            for d in dirs {
-                let cfgPath = d.appendingPathComponent("vm.yaml")
-                guard FileManager.default.fileExists(atPath: cfgPath.path) else { continue }
-                if let cfg = try? loadConfig(cfgPath),
-                   cfg.vm.name.lowercased() == name.lowercased() {
-                    return d
-                }
+        for d in Self.scan().vms {
+            if let cfg = try? loadConfig(d.appendingPathComponent("vm.yaml")),
+               cfg.vm.name.lowercased() == name.lowercased() {
+                return d
             }
         }
         throw VMCtlError.vmNotFound(name)
+    }
+
+    /// Refuses a name for a new VM that's taken, by a VM of either kind or a
+    /// folder at the top level, or that has a slash (new VMs start at the top
+    /// level; move them into a folder afterwards).
+    public func checkNewName(_ name: String) throws {
+        guard !name.isEmpty, !name.contains("/"), !name.hasPrefix(".") else {
+            throw VMCtlError.configError("'\(name)' isn't a VM name: no slashes or leading dot")
+        }
+        if (try? resolveVMDir(name)) != nil
+            || FileManager.default.fileExists(atPath: Self.vmctlHome.appendingPathComponent(name).path) {
+            throw VMCtlError.vmAlreadyExists(name)
+        }
+    }
+
+    /// Move a stopped VM's directory into `folder` ("" = the top level).
+    @MainActor
+    public func move(name: String, toFolder folder: String) throws {
+        let dir = try resolveVMDir(name)
+        if let entry = try list().first(where: { $0.dir == dir.path }), entry.isRunning {
+            throw VMCtlError.configError("\(name) is running: stop it before moving it")
+        }
+        let parent = folder.isEmpty ? Self.vmctlHome : Self.vmctlHome.appendingPathComponent(folder)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: parent.path, isDirectory: &isDir), isDir.boolValue else {
+            throw VMCtlError.configError("\(folder) is not a folder")
+        }
+        let target = parent.appendingPathComponent(dir.lastPathComponent)
+        guard target.standardizedFileURL != dir.standardizedFileURL else { return }
+        guard !FileManager.default.fileExists(atPath: target.path) else {
+            throw VMCtlError.configError("\(folder.isEmpty ? "" : folder + "/")\(dir.lastPathComponent) already exists")
+        }
+        try FileManager.default.moveItem(at: dir, to: target)
+    }
+
+    // Folders, for when qemuctl (which also renames its VMs) isn't installed
+
+    public static func makeFolder(_ path: String) throws {
+        let url = vmctlHome.appendingPathComponent(path)
+        guard !FileManager.default.fileExists(atPath: url.path) else {
+            throw VMCtlError.configError("\(path) already exists")
+        }
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+
+    public static func removeFolder(_ path: String) throws {
+        guard scan().folders.contains(path) else { throw VMCtlError.configError("\(path) is not a folder") }
+        let url = vmctlHome.appendingPathComponent(path)
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+        guard left.allSatisfy({ $0 == ".DS_Store" }) else {
+            throw VMCtlError.configError("\(path) is not empty")
+        }
+        try FileManager.default.removeItem(at: url)
+    }
+
+    public static func moveFolder(_ path: String, to new: String) throws {
+        guard scan().folders.contains(path) else { throw VMCtlError.configError("\(path) is not a folder") }
+        guard !(new + "/").hasPrefix(path + "/") else {
+            throw VMCtlError.configError("cannot move \(path) into itself")
+        }
+        let target = vmctlHome.appendingPathComponent(new)
+        guard !FileManager.default.fileExists(atPath: target.path) else {
+            throw VMCtlError.configError("\(new) already exists")
+        }
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: vmctlHome.appendingPathComponent(path), to: target)
     }
 
     public func vmPaths(_ dir: URL) -> VMPaths {
@@ -1020,16 +1131,7 @@ public class VMCtl {
 
     @MainActor
     public func list() throws -> [VMEntry] {
-        let home = Self.vfkitHome
-        guard FileManager.default.fileExists(atPath: home.path) else { return [] }
-        let names = try FileManager.default.contentsOfDirectory(atPath: home.path)
-        let dirs = names.sorted().compactMap { name -> URL? in
-            let url = home.appendingPathComponent(name)
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
-                  isDir.boolValue else { return nil }
-            return url
-        }
+        let dirs = Self.scan().vms
 
         var results: [VMEntry] = []
         var seen = Set<String>()
@@ -1097,7 +1199,8 @@ public class VMCtl {
             results.append(VMEntry(
                 name: cfg.vm.name, dir: dir.path, status: status, pid: pid,
                 started_at: startedAt, cpus: cfg.vm.cpus, memory_mb: cfg.vm.memory_mb,
-                interfaces: ifaces, shared_folders: cfg.shared_folders
+                interfaces: ifaces, shared_folders: cfg.shared_folders,
+                folder: Self.folder(of: dir)
             ))
         }
         return results
@@ -1371,10 +1474,8 @@ public class VMCtl {
         name: String, cpus: Int = 4, memory: String = "4G", disk: String = "64G",
         networks: [NetworkConfig]? = nil, extraDisks: [(name: String, size: String)]? = nil
     ) throws {
-        let vmDir = Self.vfkitHome.appendingPathComponent(name)
-        guard !FileManager.default.fileExists(atPath: vmDir.path) else {
-            throw VMCtlError.vmAlreadyExists(name)
-        }
+        try checkNewName(name)
+        let vmDir = Self.vmctlHome.appendingPathComponent(name)
 
         let memMB = try Self.parseSizeMiB(memory)
         let rootBytes = try Self.parseSizeBytes(disk)

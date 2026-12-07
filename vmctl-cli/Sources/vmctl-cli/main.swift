@@ -429,27 +429,14 @@ struct Status: ParsableCommand {
 
 struct List: ParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "List all VMs in ~/.vfkit")
+        abstract: "List all VMs in ~/.vmctl (and its folders)")
 
     @Flag(name: .long, help: "Output as JSON")
     var json = false
 
     func run() throws {
         let ctl = VMCtl()
-        let home = VMCtl.vfkitHome
-        guard FileManager.default.fileExists(atPath: home.path) else {
-            print("No VMs found in ~/.vfkit"); return
-        }
-
-        let names = try FileManager.default.contentsOfDirectory(atPath: home.path)
-        let dirs = names.sorted().compactMap { n -> URL? in
-            let url = home.appendingPathComponent(n)
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(
-                atPath: url.path, isDirectory: &isDir),
-                  isDir.boolValue else { return nil }
-            return url
-        }
+        let dirs = VMCtl.scan().vms
 
         var results: [VMEntry] = []
         var seen = Set<String>()
@@ -506,10 +493,11 @@ struct List: ParsableCommand {
             results.append(VMEntry(
                 name: cfg.vm.name, dir: dir.path, status: status, pid: pid,
                 started_at: startedAt, cpus: cfg.vm.cpus, memory_mb: cfg.vm.memory_mb,
-                interfaces: ifaces, shared_folders: cfg.shared_folders))
+                interfaces: ifaces, shared_folders: cfg.shared_folders,
+                folder: VMCtl.folder(of: dir)))
         }
 
-        if results.isEmpty { print("No VMs found in ~/.vfkit"); return }
+        if results.isEmpty { print("No VMs found in \(VMCtl.vmctlHome.path)"); return }
 
         if json {
             let enc = JSONEncoder()
@@ -529,7 +517,7 @@ struct List: ParsableCommand {
             let ifaces = vm.sortedInterfaces
             if ifaces.isEmpty {
                 print(row(
-                    (vm.name, 20), (vm.status, 10),
+                    (vm.folder.map { "\($0)/\(vm.name)" } ?? vm.name, 20), (vm.status, 10),
                     (vm.pid.map(String.init) ?? "", 8),
                     (vm.cpus.map(String.init) ?? "", 6),
                     (vm.memory_mb.map(String.init) ?? "", 8)))
@@ -537,7 +525,7 @@ struct List: ParsableCommand {
                 for (i, iface) in ifaces.enumerated() {
                     if i == 0 {
                         print(row(
-                            (vm.name, 20), (vm.status, 10),
+                            (vm.folder.map { "\($0)/\(vm.name)" } ?? vm.name, 20), (vm.status, 10),
                             (vm.pid.map(String.init) ?? "", 8),
                             (vm.cpus.map(String.init) ?? "", 6),
                             (vm.memory_mb.map(String.init) ?? "", 8),
@@ -584,7 +572,7 @@ struct Create: ParsableCommand {
     @Flag(help: "Create a macOS guest and install macOS into it (Apple silicon)")
     var macos = false
 
-    @Option(help: "Restore image (.ipsw) for --macos (default: the newest one this Mac supports, downloaded to ~/.vfkit/.ipsw)")
+    @Option(help: "Restore image (.ipsw) for --macos (default: the newest one this Mac supports, downloaded to ~/.vmctl/.ipsw)")
     var ipsw: String?
 
     func run() throws {
@@ -617,7 +605,7 @@ struct Create: ParsableCommand {
         let ctl = VMCtl()
         try ctl.create(name: name, cpus: cpus, memory: memory, disk: disk,
                        networks: nets, extraDisks: extras)
-        print("VM '\(name)' created in ~/.vfkit/\(name)")
+        print("VM '\(name)' created in \(VMCtl.vmctlHome.appendingPathComponent(name).path)")
         print("Start with: vmctl start \(name)")
     }
 
@@ -631,7 +619,7 @@ struct Create: ParsableCommand {
                 try await VMCtl().createMacOS(
                     name: name, cpus: cpus, memory: memory, disk: disk,
                     networks: networks, ipsw: ipsw) { print($0); fflush(stdout) }
-                print("VM '\(name)' created in ~/.vfkit/\(name)")
+                print("VM '\(name)' created in \(VMCtl.vmctlHome.appendingPathComponent(name).path)")
                 print("Finish Setup Assistant with: vmctl start \(name) --gui")
                 Darwin.exit(0)
             } catch {
