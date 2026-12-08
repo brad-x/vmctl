@@ -318,60 +318,63 @@ struct QEMUDetailView: View {
 
     private var instanceSection: some View {
         GroupBox("Instance") {
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-                GridRow { lbl("Name"); Text(vm.name) }
-                GridRow { lbl("Architecture"); Text(vm.architecture) }
-                GridRow {
-                    lbl("Memory")
-                    field($editMemory, width: 90, placeholder: "4G") {
-                        save(["--memory_size", editMemory])
-                    }
-                }
-                GridRow {
-                    lbl("CPUs")
-                    field($editTopology, width: 90, placeholder: "4") {
-                        save(["--cpu_topology", editTopology])
-                    }
-                }
-                GridRow {
-                    lbl("CPU model")
-                    if let options {
-                        choiceMenu(options.cpuModels, width: 220, selection: Binding(
-                            get: { editCPUType },
-                            set: { editCPUType = $0; save(["--cpu_type", $0]) }))
-                    } else {
-                        field($editCPUType, width: 140, placeholder: "default") {
-                            save(["--cpu_type", editCPUType])
+            VStack(alignment: .leading, spacing: 8) {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                    GridRow { lbl("Name"); Text(vm.name) }
+                    GridRow { lbl("Architecture"); Text(vm.architecture) }
+                    GridRow {
+                        lbl("Memory")
+                        field($editMemory, width: 90, placeholder: "4G") {
+                            save(["--memory_size", editMemory])
                         }
                     }
-                }
-                if vm.hvdbtApplies {
                     GridRow {
-                        lbl("x86 engine")
-                        Toggle("HybridHypervisor", isOn: Binding(
-                            get: { vm.bool("HVDBT_ENGINE") },
-                            set: { save([$0 ? "--hvdbt" : "--no-hvdbt"]) }))
-                            .toggleStyle(.checkbox)
-                            .help("Run x86 code through the HybridHypervisor engine (qemu-hvdbt)")
-                            .disabled(vm.isRunning || isBusy)
+                        lbl("CPUs")
+                        field($editTopology, width: 90, placeholder: "4") {
+                            save(["--cpu_topology", editTopology])
+                        }
+                    }
+                    GridRow {
+                        lbl("CPU model")
+                        if let options {
+                            choiceMenu(options.cpuModels, width: 220, selection: Binding(
+                                get: { editCPUType },
+                                set: { editCPUType = $0; save(["--cpu_type", $0]) }))
+                        } else {
+                            field($editCPUType, width: 140, placeholder: "default") {
+                                save(["--cpu_type", editCPUType])
+                            }
+                        }
+                    }
+                    if vm.hvdbtApplies {
+                        GridRow {
+                            lbl("x86 engine")
+                            Toggle("HybridHypervisor", isOn: Binding(
+                                get: { vm.bool("HVDBT_ENGINE") },
+                                set: { save([$0 ? "--hvdbt" : "--no-hvdbt"]) }))
+                                .toggleStyle(.checkbox)
+                                .help("Run x86 code through the HybridHypervisor engine (qemu-hvdbt)")
+                                .disabled(vm.isRunning || isBusy)
+                        }
+                    }
+                    GridRow {
+                        lbl("Clock")
+                        Picker("", selection: Binding(
+                            get: { vm.string("RTC_BASE") ?? "utc" },
+                            set: { save(["--rtc_base", $0]) })) {
+                            Text("UTC").tag("utc")
+                            Text("Local time").tag("localtime")
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        .help("The guest's hardware clock: UTC for Linux, BSD and most others; local time for Windows and classic Mac OS")
+                        .disabled(vm.isRunning || isBusy)
+                    }
+                    if let pid = vm.pid {
+                        GridRow { lbl("PID"); Text(String(pid)).monospacedDigit() }
                     }
                 }
-                GridRow {
-                    lbl("Clock")
-                    Picker("", selection: Binding(
-                        get: { vm.string("RTC_BASE") ?? "utc" },
-                        set: { save(["--rtc_base", $0]) })) {
-                        Text("UTC").tag("utc")
-                        Text("Local time").tag("localtime")
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                    .help("The guest's hardware clock: UTC for Linux, BSD and most others; local time for Windows and classic Mac OS")
-                    .disabled(vm.isRunning || isBusy)
-                }
-                if let pid = vm.pid {
-                    GridRow { lbl("PID"); Text(String(pid)).monospacedDigit() }
-                }
+                stopToChangeNote
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
