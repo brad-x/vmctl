@@ -26,6 +26,15 @@ func row(_ cols: (String, Int)...) -> String {
     cols.map { pad($0.0, $0.1) }.joined()
 }
 
+/// A word to paste into a shell: as is when it's plain, else in single quotes
+/// ("Debian 13" → 'Debian 13').
+func shellQuoted(_ s: String) -> String {
+    let plain = CharacterSet(charactersIn:
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@%+=:,./_-")
+    if !s.isEmpty, s.unicodeScalars.allSatisfy(plain.contains) { return s }
+    return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
 func pidAlive(_ pid: Int) -> Bool {
     kill(pid_t(pid), 0) == 0
 }
@@ -507,8 +516,10 @@ struct List: ParsableCommand {
             return
         }
 
-        // Table output
-        let hdr = row(("NAME",20), ("STATUS",10), ("PID",8), ("CPUS",6),
+        // Table output. The name column fits the longest name ("Folder/Name").
+        func path(_ vm: VMEntry) -> String { vm.folder.map { "\($0)/\(vm.name)" } ?? vm.name }
+        let nameWidth = max(20, (results.map { path($0).count }.max() ?? 0) + 2)
+        let hdr = row(("NAME",nameWidth), ("STATUS",10), ("PID",8), ("CPUS",6),
                        ("MEM MB",8), ("INTERFACE",10), ("MAC",20), ("IP",0))
         print(hdr)
         print(String(repeating: "─", count: hdr.count))
@@ -517,7 +528,7 @@ struct List: ParsableCommand {
             let ifaces = vm.sortedInterfaces
             if ifaces.isEmpty {
                 print(row(
-                    (vm.folder.map { "\($0)/\(vm.name)" } ?? vm.name, 20), (vm.status, 10),
+                    (path(vm), nameWidth), (vm.status, 10),
                     (vm.pid.map(String.init) ?? "", 8),
                     (vm.cpus.map(String.init) ?? "", 6),
                     (vm.memory_mb.map(String.init) ?? "", 8)))
@@ -525,7 +536,7 @@ struct List: ParsableCommand {
                 for (i, iface) in ifaces.enumerated() {
                     if i == 0 {
                         print(row(
-                            (vm.folder.map { "\($0)/\(vm.name)" } ?? vm.name, 20), (vm.status, 10),
+                            (path(vm), nameWidth), (vm.status, 10),
                             (vm.pid.map(String.init) ?? "", 8),
                             (vm.cpus.map(String.init) ?? "", 6),
                             (vm.memory_mb.map(String.init) ?? "", 8),
@@ -533,7 +544,7 @@ struct List: ParsableCommand {
                             (iface.ip ?? "", 0)))
                     } else {
                         print(row(
-                            ("", 20), ("", 10), ("", 8), ("", 6), ("", 8),
+                            ("", nameWidth), ("", 10), ("", 8), ("", 6), ("", 8),
                             (iface.name, 10), (iface.mac, 20),
                             (iface.ip ?? "", 0)))
                     }
@@ -606,7 +617,7 @@ struct Create: ParsableCommand {
         try ctl.create(name: name, cpus: cpus, memory: memory, disk: disk,
                        networks: nets, extraDisks: extras)
         print("VM '\(name)' created in \(VMCtl.vmctlHome.appendingPathComponent(name).path)")
-        print("Start with: vmctl start \(name)")
+        print("Start with: vmctl start \(shellQuoted(name))")
     }
 
     /// Runs the install on the main actor (Virtualization.framework needs the
@@ -620,7 +631,7 @@ struct Create: ParsableCommand {
                     name: name, cpus: cpus, memory: memory, disk: disk,
                     networks: networks, ipsw: ipsw) { print($0); fflush(stdout) }
                 print("VM '\(name)' created in \(VMCtl.vmctlHome.appendingPathComponent(name).path)")
-                print("Finish Setup Assistant with: vmctl start \(name) --gui")
+                print("Finish Setup Assistant with: vmctl start \(shellQuoted(name)) --gui")
                 Darwin.exit(0)
             } catch {
                 fputs("ERROR: \(error.localizedDescription)\n", stderr)
