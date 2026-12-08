@@ -382,28 +382,31 @@ struct QEMUDetailView: View {
 
     private var bootSection: some View {
         GroupBox("Boot") {
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-                GridRow { lbl("Firmware"); Text(firmwareName) }
-                if firmwareOptionsApply {
-                    GridRow {
-                        lbl("Secure Boot")
-                        Toggle("", isOn: Binding(
-                            get: { vm.bool("SECURE_BOOT") },
-                            set: { confirmSecureBoot = $0 }))
-                            .toggleStyle(.checkbox)
-                            .labelsHidden()
-                            .disabled(vm.isRunning || isBusy)
-                    }
-                    GridRow {
-                        lbl("TPM 2.0")
-                        Toggle("", isOn: Binding(
-                            get: { vm.bool("TPM2_DEVICE") },
-                            set: { save([$0 ? "--tpm" : "--no-tpm"]) }))
-                            .toggleStyle(.checkbox)
-                            .labelsHidden()
-                            .disabled(vm.isRunning || isBusy)
+            VStack(alignment: .leading, spacing: 8) {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                    GridRow { lbl("Firmware"); Text(firmwareName) }
+                    if firmwareOptionsApply {
+                        GridRow {
+                            lbl("Secure Boot")
+                            Toggle("", isOn: Binding(
+                                get: { vm.bool("SECURE_BOOT") },
+                                set: { confirmSecureBoot = $0 }))
+                                .toggleStyle(.checkbox)
+                                .labelsHidden()
+                                .disabled(vm.isRunning || isBusy)
+                        }
+                        GridRow {
+                            lbl("TPM 2.0")
+                            Toggle("", isOn: Binding(
+                                get: { vm.bool("TPM2_DEVICE") },
+                                set: { save([$0 ? "--tpm" : "--no-tpm"]) }))
+                                .toggleStyle(.checkbox)
+                                .labelsHidden()
+                                .disabled(vm.isRunning || isBusy)
+                        }
                     }
                 }
+                stopToChangeNote
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
@@ -414,101 +417,104 @@ struct QEMUDetailView: View {
 
     private var displaySection: some View {
         GroupBox("Display & Devices") {
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-                GridRow {
-                    lbl("Console")
-                    if vm.isRunning {
-                        Text(runningWithWindow ? "QEMU window" : vncDescription)
-                            .font(.system(size: 12))
-                    } else {
-                        Picker("", selection: $enableGUI) {
-                            Text("QEMU window").tag(true)
-                            Text("VNC").tag(false)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 200)
-                        .help("How the next start shows the VM")
-                        .onChange(of: enableGUI) { v in
-                            UserDefaults.standard.set(v, forKey: guiDefaultsKey)
-                        }
-                    }
-                }
-                if !showsWindow && !vm.isRunning {
+            VStack(alignment: .leading, spacing: 8) {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
                     GridRow {
-                        lbl("VNC")
-                        Text(vncDescription)
-                            .font(.system(size: 12, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-                }
-                if showsWindow {
-                    GridRow {
-                        lbl("Display")
-                        HStack(spacing: 16) {
-                            if isCocoa {
-                                Toggle("Retina Mode", isOn: Binding(
-                                    get: { retinaOn },
-                                    set: { setDisplayOption("retina", $0 ? "on" : "off") }))
-                                    .help("One guest pixel per screen pixel")
+                        lbl("Console")
+                        if vm.isRunning {
+                            Text(runningWithWindow ? "QEMU window" : vncDescription)
+                                .font(.system(size: 12))
+                        } else {
+                            Picker("", selection: $enableGUI) {
+                                Text("QEMU window").tag(true)
+                                Text("VNC").tag(false)
                             }
-                            Toggle("Show Cursor", isOn: Binding(
-                                get: { cursorShown },
-                                set: { setDisplayOption("show-cursor", $0 ? "on" : "off") }))
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 200)
+                            .help("How the next start shows the VM")
+                            .onChange(of: enableGUI) { v in
+                                UserDefaults.standard.set(v, forKey: guiDefaultsKey)
+                            }
                         }
-                        .toggleStyle(.checkbox)
-                        .disabled(vm.isRunning || isBusy)
                     }
-                }
-                GridRow {
-                    lbl("Graphics")
-                    if let options {
-                        VStack(alignment: .leading, spacing: 6) {
-                            choiceMenu(options.graphicsDrivers, width: 220, other: true, selection: Binding(
-                                get: { graphicsOther ? Self.otherTag : editGraphics },
-                                set: { v in
-                                    if v == Self.otherTag {
-                                        graphicsOther = true
-                                    } else {
-                                        graphicsOther = false
-                                        editGraphics = v
-                                        save(["--graphics_driver", v])
+                    if !showsWindow && !vm.isRunning {
+                        GridRow {
+                            lbl("VNC")
+                            Text(vncDescription)
+                                .font(.system(size: 12, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                    }
+                    if showsWindow {
+                        GridRow {
+                            lbl("Display")
+                            HStack(spacing: 16) {
+                                if isCocoa {
+                                    Toggle("Retina Mode", isOn: Binding(
+                                        get: { retinaOn },
+                                        set: { setDisplayOption("retina", $0 ? "on" : "off") }))
+                                        .help("One guest pixel per screen pixel")
+                                }
+                                Toggle("Show Cursor", isOn: Binding(
+                                    get: { cursorShown },
+                                    set: { setDisplayOption("show-cursor", $0 ? "on" : "off") }))
+                            }
+                            .toggleStyle(.checkbox)
+                            .disabled(vm.isRunning || isBusy)
+                        }
+                    }
+                    GridRow {
+                        lbl("Graphics")
+                        if let options {
+                            VStack(alignment: .leading, spacing: 6) {
+                                choiceMenu(options.graphicsDrivers, width: 220, other: true, selection: Binding(
+                                    get: { graphicsOther ? Self.otherTag : editGraphics },
+                                    set: { v in
+                                        if v == Self.otherTag {
+                                            graphicsOther = true
+                                        } else {
+                                            graphicsOther = false
+                                            editGraphics = v
+                                            save(["--graphics_driver", v])
+                                        }
+                                    }))
+                                if graphicsOther {
+                                    field($editGraphics, width: 220, placeholder: "device,option=value") {
+                                        save(["--graphics_driver", editGraphics])
                                     }
-                                }))
-                            if graphicsOther {
-                                field($editGraphics, width: 220, placeholder: "device,option=value") {
-                                    save(["--graphics_driver", editGraphics])
+                                }
+                            }
+                        } else {
+                            field($editGraphics, width: 200, placeholder: "default") {
+                                save(["--graphics_driver", editGraphics])
+                            }
+                        }
+                    }
+                    if showsWindow && graphicsIsGL {
+                        GridRow {
+                            lbl("GL device")
+                            if let options {
+                                choiceMenu(options.glDevices, width: 220, selection: Binding(
+                                    get: { editGLDevice },
+                                    set: { editGLDevice = $0; save(["--gl_device", $0]) }))
+                            } else {
+                                field($editGLDevice, width: 200, placeholder: "any GPU") {
+                                    save(["--gl_device", editGLDevice])
                                 }
                             }
                         }
-                    } else {
-                        field($editGraphics, width: 200, placeholder: "default") {
-                            save(["--graphics_driver", editGraphics])
-                        }
                     }
-                }
-                if showsWindow && graphicsIsGL {
                     GridRow {
-                        lbl("GL device")
-                        if let options {
-                            choiceMenu(options.glDevices, width: 220, selection: Binding(
-                                get: { editGLDevice },
-                                set: { editGLDevice = $0; save(["--gl_device", $0]) }))
-                        } else {
-                            field($editGLDevice, width: 200, placeholder: "any GPU") {
-                                save(["--gl_device", editGLDevice])
-                            }
-                        }
+                        lbl("Pointer")
+                        Toggle("USB tablet (absolute)", isOn: Binding(
+                            get: { vm.bool("USB_TABLET") },
+                            set: { save([$0 ? "--usb_tablet" : "--no-usb_tablet"]) }))
+                            .toggleStyle(.checkbox)
+                            .disabled(vm.isRunning || isBusy)
                     }
                 }
-                GridRow {
-                    lbl("Pointer")
-                    Toggle("USB tablet (absolute)", isOn: Binding(
-                        get: { vm.bool("USB_TABLET") },
-                        set: { save([$0 ? "--usb_tablet" : "--no-usb_tablet"]) }))
-                        .toggleStyle(.checkbox)
-                        .disabled(vm.isRunning || isBusy)
-                }
+                stopToChangeNote
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
@@ -586,6 +592,15 @@ struct QEMUDetailView: View {
     // MARK: Network & storage
 
     private var locked: Bool { vm.isRunning || isBusy }
+
+    /// For the sections without an apply bar
+    @ViewBuilder private var stopToChangeNote: some View {
+        if vm.isRunning {
+            Text("Stop the VM to change these")
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
+        }
+    }
 
     private func applyBar(changed: Bool, apply: @escaping () -> Void,
                           revert: @escaping () -> Void, note: String) -> some View {
