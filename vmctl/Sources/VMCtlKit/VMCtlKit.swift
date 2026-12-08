@@ -663,6 +663,42 @@ public class VMCtl {
         try FileManager.default.moveItem(at: dir, to: target)
     }
 
+    /// Rename a stopped VM: its directory (in the same folder) and the name
+    /// in its vm.yaml. A change of case only ("debian" to "Debian") is fine.
+    @MainActor
+    public func rename(name: String, to newName: String) throws {
+        let dir = try resolveVMDir(name)
+        if let entry = try list().first(where: { $0.dir == dir.path }), entry.isRunning {
+            throw VMCtlError.configError("\(name) is running: stop it before renaming it")
+        }
+        let configURL = dir.appendingPathComponent("vm.yaml")
+        var cfg = try loadConfig(configURL)
+        guard newName != cfg.vm.name else { return }
+        if newName.lowercased() != cfg.vm.name.lowercased() {
+            try checkNewName(newName)
+        } else {
+            guard !newName.isEmpty, !newName.contains("/"), !newName.hasPrefix(".") else {
+                throw VMCtlError.configError("'\(newName)' isn't a VM name: no slashes or leading dot")
+            }
+        }
+        let target = dir.deletingLastPathComponent().appendingPathComponent(newName)
+        let fm = FileManager.default
+        if target.standardizedFileURL.path.lowercased() == dir.standardizedFileURL.path.lowercased() {
+            // Same name but for case: through a temporary name, as the volume
+            // is usually case-insensitive
+            let tmp = dir.deletingLastPathComponent().appendingPathComponent(".rename-\(UUID().uuidString)")
+            try fm.moveItem(at: dir, to: tmp)
+            try fm.moveItem(at: tmp, to: target)
+        } else {
+            guard !fm.fileExists(atPath: target.path) else {
+                throw VMCtlError.vmAlreadyExists(newName)
+            }
+            try fm.moveItem(at: dir, to: target)
+        }
+        cfg.vm.name = newName
+        try saveConfig(cfg, to: target.appendingPathComponent("vm.yaml"))
+    }
+
     // Folders, for when qemuctl (which also renames its VMs) isn't installed
 
     public static func makeFolder(_ path: String) throws {

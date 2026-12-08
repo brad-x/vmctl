@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 struct QEMUSidebarRow: View {
     let vm: QEMUVM
     @ObservedObject var qemu: QEMUManager
+    /// Asks for a new name (the sidebar's prompt)
+    var rename: () -> Void = {}
 
     var body: some View {
         HStack(spacing: 8) {
@@ -49,6 +51,12 @@ struct QEMUSidebarRow: View {
                 }
             }
             Divider()
+            Button {
+                rename()
+            } label: {
+                Label("Rename…", systemImage: "pencil")
+            }
+            .disabled(vm.isRunning)
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: vm.dir)])
             } label: {
