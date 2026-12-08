@@ -631,8 +631,8 @@ public class VMCtl {
     }
 
     /// Refuses a name for a new VM that's taken, by a VM of either kind or a
-    /// folder at the top level, or that has a slash (new VMs start at the top
-    /// level; move them into a folder afterwards).
+    /// folder at the top level, or that has a slash (the folder is given
+    /// separately).
     public func checkNewName(_ name: String) throws {
         guard !name.isEmpty, !name.contains("/"), !name.hasPrefix(".") else {
             throw VMCtlError.configError("'\(name)' isn't a VM name: no slashes or leading dot")
@@ -1472,10 +1472,18 @@ public class VMCtl {
 
     public func create(
         name: String, cpus: Int = 4, memory: String = "4G", disk: String = "64G",
-        networks: [NetworkConfig]? = nil, extraDisks: [(name: String, size: String)]? = nil
+        networks: [NetworkConfig]? = nil, extraDisks: [(name: String, size: String)]? = nil,
+        folder: String = ""
     ) throws {
         try checkNewName(name)
-        let vmDir = Self.vmctlHome.appendingPathComponent(name)
+        if !folder.isEmpty && !Self.scan().folders.contains(folder) {
+            throw VMCtlError.configError("\(folder) is not a folder")
+        }
+        let parent = folder.isEmpty ? Self.vmctlHome : Self.vmctlHome.appendingPathComponent(folder)
+        let vmDir = parent.appendingPathComponent(name)
+        guard !FileManager.default.fileExists(atPath: vmDir.path) else {
+            throw VMCtlError.vmAlreadyExists(name)
+        }
 
         let memMB = try Self.parseSizeMiB(memory)
         let rootBytes = try Self.parseSizeBytes(disk)

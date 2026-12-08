@@ -893,9 +893,12 @@ struct EmptyDetailView: View {
 
 struct CreateVMView: View {
     @ObservedObject var manager: VMManager
+    /// Back to choosing the kind of VM
+    var onBack: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var name = ""
+    @State private var folder = ""
     @State private var cpus = "4"
     @State private var memory = "4"
     @State private var memoryUnit = "GB"
@@ -908,7 +911,8 @@ struct CreateVMView: View {
     private var nextIfName: String { "eth\(networks.count)" }
 
     private var isValid: Bool {
-        !name.trimmingCharacters(in: .whitespaces).isEmpty
+        let n = name.trimmingCharacters(in: .whitespaces)
+        return !n.isEmpty && !n.contains("/") && !n.hasPrefix(".")
             && Int(cpus) != nil && Int(cpus)! > 0
             && Int(memory) != nil && Int(memory)! > 0
             && Int(disk) != nil && Int(disk)! > 0
@@ -937,6 +941,11 @@ struct CreateVMView: View {
                             .frame(width: 60, alignment: .trailing)
                         TextField("my-vm", text: $name)
                             .textFieldStyle(.roundedBorder)
+                    }
+                    HStack {
+                        Text("Folder")
+                            .frame(width: 60, alignment: .trailing)
+                        FolderPicker(folders: manager.folders, selection: $folder)
                     }
                     HStack {
                         Text("CPUs")
@@ -1109,6 +1118,9 @@ struct CreateVMView: View {
             Divider()
 
             HStack {
+                if let onBack {
+                    Button("Back", action: onBack)
+                }
                 Button("Cancel") {
                     dismiss()
                 }
@@ -1158,7 +1170,8 @@ struct CreateVMView: View {
                 cpus: cpuCount,
                 memory: memStr,
                 disk: diskStr,
-                networks: resolvedNetworks
+                networks: resolvedNetworks,
+                folder: folder
             )
             Task {
                 await manager.refresh()
@@ -1181,7 +1194,6 @@ struct ContentView: View {
     @State private var missingDeps: [String] = []
     @State private var showMissingAlert = false
     @State private var showCreateSheet = false
-    @State private var showQEMUCreateSheet = false
 
     private func refreshAll() async {
         await manager.refresh()
@@ -1194,16 +1206,12 @@ struct ContentView: View {
                 SidebarView(manager: manager, qemu: qemu)
                 Divider()
                 HStack {
-                    Menu {
-                        Button("New Virtualization VM…") { showCreateSheet = true }
-                        Button("New QEMU VM…") { showQEMUCreateSheet = true }
-                            .disabled(!qemu.available)
+                    Button {
+                        showCreateSheet = true
                     } label: {
                         Image(systemName: "plus")
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
+                    .buttonStyle(.plain)
                     .help("Create new VM")
 
                     Spacer()
@@ -1237,10 +1245,7 @@ struct ContentView: View {
         }
         .frame(minWidth: 750, minHeight: 450)
         .sheet(isPresented: $showCreateSheet) {
-            CreateVMView(manager: manager)
-        }
-        .sheet(isPresented: $showQEMUCreateSheet) {
-            QEMUCreateView(qemu: qemu, selection: $manager.selectedVM)
+            NewVMSheet(manager: manager, qemu: qemu)
         }
         .task {
             // Keep the selection on a QEMU VM that moved (itself or its folder)
