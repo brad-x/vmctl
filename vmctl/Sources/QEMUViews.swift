@@ -831,11 +831,16 @@ struct QEMUDetailView: View {
 struct QEMUCreateView: View {
     @ObservedObject var qemu: QEMUManager
     @Binding var selection: String?
+    /// The folders under ~/.vmctl
+    var folders: [String] = []
+    /// Back to choosing the kind of VM
+    var onBack: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     private static let hostArch = Host.architecture
 
     @State private var name = ""
+    @State private var folder = ""
     @State private var architecture = QEMUCreateView.hostArch
     @State private var cpus = "4"
     @State private var memory = "4"
@@ -860,7 +865,8 @@ struct QEMUCreateView: View {
     }
 
     private var isValid: Bool {
-        !name.trimmingCharacters(in: .whitespaces).isEmpty
+        let n = name.trimmingCharacters(in: .whitespaces)
+        return !n.isEmpty && !n.contains("/") && !n.hasPrefix(".")
             && (Int(cpus) ?? 0) > 0 && (Int(memory) ?? 0) > 0 && (Int(disk) ?? 0) > 0
     }
 
@@ -877,7 +883,10 @@ struct QEMUCreateView: View {
 
             Form {
                 Section("Instance") {
-                    TextField("Name", text: $name, prompt: Text("Folder/Name, e.g. Linux/Debian"))
+                    TextField("Name", text: $name, prompt: Text("e.g. Debian"))
+                    LabeledContent("Folder") {
+                        FolderPicker(folders: folders, selection: $folder)
+                    }
                     Picker("Architecture", selection: $architecture) {
                         Text("x86_64").tag("x86_64")
                         Text("aarch64").tag("aarch64")
@@ -930,6 +939,9 @@ struct QEMUCreateView: View {
             Divider()
 
             HStack {
+                if let onBack {
+                    Button("Back", action: onBack)
+                }
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -953,7 +965,8 @@ struct QEMUCreateView: View {
     private func create() {
         errorMessage = nil
         isCreating = true
-        let vmName = name.trimmingCharacters(in: .whitespaces)
+        let leaf = name.trimmingCharacters(in: .whitespaces)
+        let vmName = folder.isEmpty ? leaf : folder + "/" + leaf
         var flags = ["--cpu_architecture", architecture,
                      "--cpu_topology", cpus,
                      "--memory_size", "\(memory)G",
