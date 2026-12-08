@@ -356,6 +356,19 @@ struct QEMUDetailView: View {
                             .disabled(vm.isRunning || isBusy)
                     }
                 }
+                GridRow {
+                    lbl("Clock")
+                    Picker("", selection: Binding(
+                        get: { vm.string("RTC_BASE") ?? "utc" },
+                        set: { save(["--rtc_base", $0]) })) {
+                        Text("UTC").tag("utc")
+                        Text("Local time").tag("localtime")
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("The guest's hardware clock: UTC for Linux, BSD and most others; local time for Windows and classic Mac OS")
+                    .disabled(vm.isRunning || isBusy)
+                }
                 if let pid = vm.pid {
                     GridRow { lbl("PID"); Text(String(pid)).monospacedDigit() }
                 }
