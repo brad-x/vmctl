@@ -210,6 +210,8 @@ struct SidebarView: View {
     @ObservedObject var qemu: QEMUManager
     @State private var vmToDelete: String?
     @State private var showDeleteConfirm = false
+    @State private var vmToRename: SidebarVM?
+    @State private var renameText = ""
 
     var body: some View {
         let library = VMLibrary(manager: manager, qemu: qemu)
@@ -219,11 +221,18 @@ struct SidebarView: View {
                             library: library) { item in
                 switch item {
                 case .vz(let vm): vzRow(vm)
-                case .qemu(let vm): QEMUSidebarRow(vm: vm, qemu: qemu)
+                case .qemu(let vm):
+                    QEMUSidebarRow(vm: vm, qemu: qemu, rename: { askRename(item) })
                 }
             }
         }
         .listStyle(.sidebar)
+        .alert(vmToRename.map { "Rename \(displayName($0))" } ?? "",
+               isPresented: Binding(get: { vmToRename != nil }, set: { if !$0 { vmToRename = nil } })) {
+            TextField("Name", text: $renameText)
+            Button("Cancel", role: .cancel) { vmToRename = nil }
+            Button("Rename") { commitRename() }
+        }
         .alert("Delete VM", isPresented: $showDeleteConfirm, presenting: vmToDelete) { name in
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) {
@@ -232,6 +241,29 @@ struct SidebarView: View {
         } message: { name in
             Text("Are you sure you want to delete \"\(name)\"? This will permanently remove the VM directory and all disk images. This cannot be undone.")
         }
+    }
+
+    private func displayName(_ vm: SidebarVM) -> String {
+        switch vm {
+        case .vz(let entry): return entry.name
+        case .qemu(let entry): return entry.leafName
+        }
+    }
+
+    private func askRename(_ vm: SidebarVM) {
+        renameText = displayName(vm)
+        vmToRename = vm
+    }
+
+    private func commitRename() {
+        let name = renameText.trimmingCharacters(in: .whitespaces)
+        guard let vm = vmToRename, !name.isEmpty, !name.contains("/"), !name.hasPrefix("."),
+              name != displayName(vm) else {
+            vmToRename = nil
+            return
+        }
+        vmToRename = nil
+        Task { await VMLibrary(manager: manager, qemu: qemu).renameVM(vm, to: name) }
     }
 
     private func vzRow(_ vm: VMEntry) -> some View {
@@ -269,6 +301,12 @@ struct SidebarView: View {
                     }
                 }
                 Divider()
+                Button {
+                    askRename(.vz(vm))
+                } label: {
+                    Label("Rename…", systemImage: "pencil")
+                }
+                .disabled(vm.isRunning)
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: vm.dir)])
                 } label: {

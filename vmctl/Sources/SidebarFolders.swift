@@ -221,6 +221,34 @@ struct VMLibrary {
         }
     }
 
+    /// Rename a stopped VM where it is (its folder stays the same).
+    func renameVM(_ vm: SidebarVM, to newName: String) async {
+        switch vm {
+        case .vz(let entry):
+            do {
+                try VMCtl().rename(name: entry.name, to: newName)
+                if manager.selectedVM == entry.name { manager.selectedVM = newName }
+            } catch {
+                manager.lastError = error.localizedDescription
+            }
+            await manager.refresh()
+        case .qemu(let entry):
+            let target = entry.folder.map { $0 + "/" + newName } ?? newName
+            guard target != entry.name else { return }
+            if entry.isRunning {
+                qemu.lastError = "\(entry.name) is running: stop it before renaming it"
+                return
+            }
+            var moved = false
+            await qemu.perform(entry.name, settle: 0) {
+                try await QEMUCtl.moveVM(entry.name, to: target)
+                moved = true
+            }
+            await manager.refresh()
+            if moved { qemu.onMoved?(entry.name, target) }
+        }
+    }
+
     /// Move a dragged VM or folder into `folder` ("" = the top level).
     func move(_ item: String, into folder: String) async {
         if item.hasPrefix(Self.vzPrefix) {
