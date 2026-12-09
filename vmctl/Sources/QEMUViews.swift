@@ -76,6 +76,7 @@ struct QEMUDetailView: View {
     @State private var isoPath = ""
     @State private var editMemory = ""
     @State private var editCPUType = ""
+    @State private var editingCustomCPU = false
     @State private var editTopology = ""
     @State private var editDisplay = ""
     @State private var editGraphics = ""
@@ -135,6 +136,7 @@ struct QEMUDetailView: View {
         enableGUI = UserDefaults.standard.object(forKey: guiDefaultsKey) as? Bool ?? true
         editMemory = vm.string("MEMORY_SIZE_MB") ?? ""
         editCPUType = vm.string("CPU_TYPE") ?? ""
+        editingCustomCPU = false
         editTopology = vm.string("CPU_TOPOLOGY") ?? ""
         editDisplay = vm.string("DISPLAY_TYPE") ?? ""
         editGraphics = vm.string("GRAPHICS_DRIVER") ?? ""
@@ -324,6 +326,46 @@ struct QEMUDetailView: View {
 
     // MARK: Instance
 
+    @ViewBuilder
+    private var cpuModelRows: some View {
+        let models = options?.cpuModels ?? [.init(label: "Default", value: "")]
+        let isCustom = editingCustomCPU || !models.contains { $0.value == editCPUType }
+        let savedCPU = vm.string("CPU_TYPE") ?? ""
+
+        GridRow {
+            lbl("CPU model")
+            choiceMenu(models, width: 220, other: true, otherLabel: "Custom…", selection: Binding(
+                get: { isCustom ? Self.otherTag : editCPUType },
+                set: { value in
+                    editingCustomCPU = value == Self.otherTag
+                    if !editingCustomCPU {
+                        editCPUType = value
+                        save(["--cpu_type", value])
+                    }
+                }))
+        }
+        if isCustom {
+            GridRow {
+                lbl("Custom CPU")
+                if vm.isRunning {
+                    Text(savedCPU)
+                        .font(.system(size: 12))
+                        .textSelection(.enabled)
+                } else {
+                    HStack {
+                        TextField("CPU model and options", text: $editCPUType)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 260)
+                        Button("Apply") { save(["--cpu_type", editCPUType]) }
+                            .disabled(editCPUType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                      || editCPUType == savedCPU)
+                    }
+                    .disabled(isBusy)
+                }
+            }
+        }
+    }
+
     private var instanceSection: some View {
         GroupBox("Instance") {
             VStack(alignment: .leading, spacing: 8) {
@@ -342,18 +384,7 @@ struct QEMUDetailView: View {
                             save(["--cpu_topology", editTopology])
                         }
                     }
-                    GridRow {
-                        lbl("CPU model")
-                        if let options {
-                            choiceMenu(options.cpuModels, width: 220, selection: Binding(
-                                get: { editCPUType },
-                                set: { editCPUType = $0; save(["--cpu_type", $0]) }))
-                        } else {
-                            field($editCPUType, width: 140, placeholder: "default") {
-                                save(["--cpu_type", editCPUType])
-                            }
-                        }
-                    }
+                    cpuModelRows
                     if vm.hvdbtApplies {
                         GridRow {
                             lbl("x86 engine")
@@ -819,7 +850,7 @@ struct QEMUDetailView: View {
     /// A popup menu over qemuctl's choices. A saved value it doesn't list
     /// (another host's GPU, a hand-edited vm.yml) stays as its own item.
     private func choiceMenu(_ choices: [QEMUOptions.Choice], width: CGFloat, other: Bool = false,
-                            selection: Binding<String>) -> some View {
+                            otherLabel: String = "Other…", selection: Binding<String>) -> some View {
         let current = selection.wrappedValue
         let unlisted = current != Self.otherTag && !choices.contains { $0.value == current }
         return Picker("", selection: selection) {
@@ -827,7 +858,7 @@ struct QEMUDetailView: View {
             if unlisted { Text(current).tag(current) }
             if other {
                 Divider()
-                Text("Other…").tag(Self.otherTag)
+                Text(otherLabel).tag(Self.otherTag)
             }
         }
         .pickerStyle(.menu)
