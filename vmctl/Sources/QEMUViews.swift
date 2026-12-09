@@ -896,9 +896,32 @@ struct QEMUCreateView: View {
 
     private static let hostArch = Host.architecture
 
+    private enum OSProfile: String, CaseIterable {
+        case windows = "Windows (x86_64)"
+        case windowsHVDBT = "Windows (x86_64 via HybridHypervisor)"
+        case linux = "Linux"
+        case other = "Other"
+
+        var isWindows: Bool { self == .windows || self == .windowsHVDBT }
+
+        var cpuType: String {
+            switch self {
+            case .windows:
+                "Skylake-Client,hv_relaxed,hv_spinlocks=0x1fff,hv_vapic,hv_time,+invtsc,-hypervisor"
+            case .windowsHVDBT:
+                "Haswell-noTSX"
+            case .linux, .other:
+                ""
+            }
+        }
+    }
+
+    @State private var profile = OSProfile.other
+
     @State private var name = ""
     @State private var folder = ""
     @State private var architecture = QEMUCreateView.hostArch
+    @State private var cpuType = ""
     @State private var cpus = "4"
     @State private var memory = "4"
     @State private var disk = "64"
@@ -921,6 +944,15 @@ struct QEMUCreateView: View {
         architecture == "aarch64" || (architecture == "x86_64" && firmware == "efi")
     }
 
+    private func applyProfile(_ profile: OSProfile) {
+        architecture = profile.isWindows ? "x86_64" : Self.hostArch
+        firmware = "efi"
+        secureBoot = profile.isWindows
+        tpm = profile.isWindows
+        hvdbt = profile != .windows
+        cpuType = profile.cpuType
+    }
+
     private var isValid: Bool {
         let n = name.trimmingCharacters(in: .whitespaces)
         return !n.isEmpty && !n.contains("/") && !n.hasPrefix(".")
@@ -939,6 +971,16 @@ struct QEMUCreateView: View {
             Divider()
 
             Form {
+                Section("Operating System") {
+                    Picker("Profile", selection: $profile) {
+                        ForEach(OSProfile.allCases.filter {
+                            $0 != .windowsHVDBT || Host.isAppleSilicon
+                        }, id: \.self) { profile in
+                            Text(profile.rawValue).tag(profile)
+                        }
+                    }
+                    .onChange(of: profile) { _, newProfile in applyProfile(newProfile) }
+                }
                 Section("Instance") {
                     TextField("Name", text: $name, prompt: Text("e.g. Debian"))
                     LabeledContent("Folder") {
@@ -950,7 +992,13 @@ struct QEMUCreateView: View {
                         Text("ppc (PowerMac)").tag("ppc")
                         Text("m68k (Quadra)").tag("m68k")
                     }
+                    .disabled(profile.isWindows)
                     TextField("CPUs", text: $cpus)
+                    if profile == .windowsHVDBT {
+                        LabeledContent("CPU model", value: cpuType)
+                    } else {
+                        TextField("CPU model and options", text: $cpuType, prompt: Text("Default"))
+                    }
                     HStack {
                         TextField("Memory", text: $memory)
                         Text("GB").foregroundColor(.secondary)
@@ -965,7 +1013,7 @@ struct QEMUCreateView: View {
                             Text("BIOS").tag("bios")
                         }
                     }
-                    if hvdbtApplies {
+                    if hvdbtApplies && !profile.isWindows {
                         Toggle("HybridHypervisor x86 engine", isOn: $hvdbt)
                     }
                     if uefi {
@@ -1029,6 +1077,8 @@ struct QEMUCreateView: View {
                      "--memory_size", "\(memory)G",
                      "--disk", "name=root,size=\(disk)G"]
         if architecture == "x86_64" { flags += ["--firmware_type", firmware] }
+        let specifiedCPU = cpuType.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !specifiedCPU.isEmpty { flags += ["--cpu_type", specifiedCPU] }
         if hvdbtApplies { flags.append(hvdbt ? "--hvdbt" : "--no-hvdbt") }
         if uefi {
             flags.append(secureBoot ? "--secure_boot" : "--no-secure_boot")
