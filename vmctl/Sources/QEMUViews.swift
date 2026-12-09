@@ -897,20 +897,33 @@ struct QEMUCreateView: View {
     private static let hostArch = Host.architecture
 
     private enum OSProfile: String, CaseIterable {
-        case windows = "Windows (x86_64)"
-        case windowsHVDBT = "Windows (x86_64 via HybridHypervisor)"
+        case windows = "Windows"
         case linux = "Linux"
+        case linuxForIntel = "Linux for Intel Processors"
+        case windowsForIntel = "Windows for Intel Processors"
         case other = "Other"
 
-        var isWindows: Bool { self == .windows || self == .windowsHVDBT }
+        var isWindows: Bool { self == .windows || self == .windowsForIntel }
 
-        var cpuType: String {
+        var isIntelGuestProfile: Bool {
+            self == .linuxForIntel || self == .windowsForIntel
+        }
+
+        static func available(on hostArchitecture: String) -> [Self] {
+            allCases.filter { !$0.isIntelGuestProfile || hostArchitecture == "aarch64" }
+        }
+
+        func architecture(on hostArchitecture: String) -> String {
+            isIntelGuestProfile ? "x86_64" : hostArchitecture
+        }
+
+        func cpuType(on hostArchitecture: String) -> String {
             switch self {
-            case .windows:
+            case .windows where hostArchitecture == "x86_64":
                 "Skylake-Client,hv_relaxed,hv_spinlocks=0x1fff,hv_vapic,hv_time,+invtsc,-hypervisor"
-            case .windowsHVDBT:
+            case .windowsForIntel:
                 "Haswell-noTSX"
-            case .linux, .other:
+            default:
                 ""
             }
         }
@@ -945,12 +958,12 @@ struct QEMUCreateView: View {
     }
 
     private func applyProfile(_ profile: OSProfile) {
-        architecture = profile.isWindows ? "x86_64" : Self.hostArch
+        architecture = profile.architecture(on: Self.hostArch)
         firmware = "efi"
         secureBoot = profile.isWindows
         tpm = profile.isWindows
-        hvdbt = profile != .windows
-        cpuType = profile.cpuType
+        hvdbt = true
+        cpuType = profile.cpuType(on: Self.hostArch)
     }
 
     private var isValid: Bool {
@@ -973,9 +986,7 @@ struct QEMUCreateView: View {
             Form {
                 Section("Operating System") {
                     Picker("Profile", selection: $profile) {
-                        ForEach(OSProfile.allCases.filter {
-                            $0 != .windowsHVDBT || Host.isAppleSilicon
-                        }, id: \.self) { profile in
+                        ForEach(OSProfile.available(on: Self.hostArch), id: \.self) { profile in
                             Text(profile.rawValue).tag(profile)
                         }
                     }
@@ -992,9 +1003,9 @@ struct QEMUCreateView: View {
                         Text("ppc (PowerMac)").tag("ppc")
                         Text("m68k (Quadra)").tag("m68k")
                     }
-                    .disabled(profile.isWindows)
+                    .disabled(profile != .other)
                     TextField("CPUs", text: $cpus)
-                    if profile == .windowsHVDBT {
+                    if profile == .windowsForIntel {
                         LabeledContent("CPU model", value: cpuType)
                     } else {
                         TextField("CPU model and options", text: $cpuType, prompt: Text("Default"))
