@@ -421,7 +421,13 @@ struct DetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     HStack(alignment: .top, spacing: 16) {
-                        infoSection
+                        VStack(alignment: .leading, spacing: 16) {
+                            infoSection
+                            if vm.isRunning {
+                                VMUsageSection(id: vm.name, isRunning: true,
+                                               vcpus: vm.cpus, memoryMB: vm.memory_mb)
+                            }
+                        }
                         if vm.isDocker {
                             DockerSettingsSection(vm: vm, manager: manager)
                         } else {
@@ -1255,6 +1261,8 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 SidebarView(manager: manager, qemu: qemu)
                 Divider()
+                UsageSummaryView()
+                Divider()
                 HStack {
                     Button {
                         showCreateSheet = true
@@ -1320,6 +1328,14 @@ struct ContentView: View {
         }
         .onAppear { startAutoRefresh() }
         .onDisappear { autoRefreshTask?.cancel() }
+        .task {
+            // CPU and memory, every 2 s while the window is open
+            while !Task.isCancelled {
+                let probes = manager.vms.compactMap(\.usageProbe) + qemu.vms.compactMap(\.usageProbe)
+                await UsageMonitor.shared.sample(probes)
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
         .alert("Missing Dependencies", isPresented: $showMissingAlert) {
             Button("OK") {}
         } message: {
