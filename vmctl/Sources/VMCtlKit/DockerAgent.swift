@@ -40,6 +40,12 @@ extension VMCtl {
         return base + "." + String(h, radix: 16)
     }
 
+    /// Where launchd writes the agent's output.
+    public static var dockerAgentLog: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/vmctl/\(dockerAgentLabel).log")
+    }
+
     static var dockerAgentPlist: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents/\(dockerAgentLabel).plist")
@@ -105,7 +111,13 @@ extension VMCtl {
         if let home = ProcessInfo.processInfo.environment["VMCTL_HOME"], !home.isEmpty {
             env["VMCTL_HOME"] = home
         }
-        let log = vmPaths(host.dir).log.path
+        // launchd opens these itself before vmctl runs, and macOS doesn't let
+        // it into folders that need permission (another volume, Documents…),
+        // where ~/.vmctl may be: so the agent's own output stays in
+        // ~/Library/Logs. vmctl writes the VM's log (vm.log) itself.
+        let logDir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/vmctl")
+        try? fm.createDirectory(at: logDir, withIntermediateDirectories: true)
+        let log = Self.dockerAgentLog.path
         let plist: [String: Any] = [
             "Label": label,
             "ProgramArguments": [cli, "docker", "serve", host.name],
