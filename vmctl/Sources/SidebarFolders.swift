@@ -46,7 +46,7 @@ enum SidebarVM: FolderedVM {
 
 /// What runs a VM, shown as a badge on its sidebar row.
 enum Hypervisor {
-    case vz, hvf, hvdbt, tcg
+    case vz, docker, hvf, hvdbt, tcg
 
     /// qemuctl asks for `-accel hvf -accel tcg`, and QEMU takes HVF only
     /// for the Mac's own architecture; the hvdbt engine runs x86 on Apple
@@ -64,6 +64,7 @@ enum Hypervisor {
     var label: String {
         switch self {
         case .vz: return "VZ"
+        case .docker: return "DOCKER"
         case .hvf: return "QEMU-HVF"
         case .hvdbt: return "QEMU-HVDBT"
         case .tcg: return "QEMU-TCG"
@@ -73,6 +74,7 @@ enum Hypervisor {
     var help: String {
         switch self {
         case .vz: return "Virtualization.framework"
+        case .docker: return "Docker host (Virtualization.framework)"
         case .hvf: return "QEMU on Hypervisor.framework"
         case .hvdbt: return "QEMU with the HybridHypervisor x86 engine"
         case .tcg: return "QEMU, emulated (TCG)"
@@ -82,6 +84,7 @@ enum Hypervisor {
     var color: Color {
         switch self {
         case .vz: return .blue
+        case .docker: return .cyan
         case .hvf: return .green
         case .hvdbt: return .orange
         case .tcg: return .gray

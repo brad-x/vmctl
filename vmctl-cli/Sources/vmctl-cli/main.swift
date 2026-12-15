@@ -10,10 +10,12 @@ struct VMCtlCLI: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "vmctl",
         abstract: "VM lifecycle manager backed by Virtualization.framework",
-        subcommands: [Start.self, Stop.self, Status.self, List.self, Create.self]
+        subcommands: [Start.self, Stop.self, Status.self, List.self, Create.self, SetCommand.self,
+                      DockerCommand.self]
     )
 }
 
+VMCtl.cliPath = resolveExecutablePath()
 VMCtlCLI.main()
 
 // MARK: - Helpers
@@ -113,6 +115,12 @@ struct Start: ParsableCommand {
         } else if foreground {
             // Hidden mode: the daemon child process ends up here.
             runHeadlessForeground()
+        } else if iso == nil, let dir = try? VMCtl().resolveVMDir(name),
+                  let cfg = try? VMCtl().loadConfig(dir.appendingPathComponent("vm.yaml")),
+                  cfg.vm.isDocker, VMCtl().syncDockerAgent(),
+                  VMCtl().dockerAgentActive(name: name) {
+            // A Docker host with its LaunchAgent runs in the agent's process
+            try startThroughAgent(dir: dir)
         } else {
             // Default headless: spawn a background daemon and return.
             try launchDaemon()
@@ -151,6 +159,27 @@ struct Start: ParsableCommand {
         }
 
         dispatchMain() // blocks forever
+    }
+
+    private func startThroughAgent(dir: URL) throws {
+        let vmName = name
+        var failure: Error?
+        let done = DispatchSemaphore(value: 0)
+        Task { @MainActor in
+            do { try await VMCtl().startDocker(name: vmName) } catch { failure = error }
+            done.signal()
+        }
+        while done.wait(timeout: .now()) == .timedOut {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        }
+        if let failure { throw failure }
+        let ctl = VMCtl()
+        if let state = ctl.loadState(ctl.vmPaths(dir).state) {
+            print("\(name) started (PID \(state.host_pid), by launchd)")
+        }
+        let sock = VMCtl.dockerSocket(vmDir: dir).path
+        print("Docker: export DOCKER_HOST=\(shellQuoted("unix://" + sock))")
+        print("  (docker commands wait while the VM boots)")
     }
 
     // MARK: Background daemon launcher
@@ -199,6 +228,11 @@ struct Start: ParsableCommand {
                 for net in state.networks {
                     let ip = VMCtl.lookupIP(forMAC: net.mac)
                     print("  \(net.name): mac=\(net.mac)\(ip.map { " ip=\($0)" } ?? "")")
+                }
+                if let cfg = try? ctl.loadConfig(paths.config), cfg.vm.isDocker {
+                    let sock = VMCtl.dockerSocket(vmDir: dir).path
+                    print("Docker: export DOCKER_HOST=\(shellQuoted("unix://" + sock))")
+                    print("  (docker commands wait while the VM boots)")
                 }
                 return // back to the shell
             }
@@ -503,7 +537,7 @@ struct List: ParsableCommand {
                 name: cfg.vm.name, dir: dir.path, status: status, pid: pid,
                 started_at: startedAt, cpus: cfg.vm.cpus, memory_mb: cfg.vm.memory_mb,
                 interfaces: ifaces, shared_folders: cfg.shared_folders,
-                folder: VMCtl.folder(of: dir)))
+                folder: VMCtl.folder(of: dir), os: cfg.vm.os))
         }
 
         if results.isEmpty { print("No VMs found in \(VMCtl.vmctlHome.path)"); return }
@@ -586,6 +620,12 @@ struct Create: ParsableCommand {
     @Option(help: "Restore image (.ipsw) for --macos (default: the newest one this Mac supports, downloaded to ~/.vmctl/.ipsw)")
     var ipsw: String?
 
+    @Flag(help: "Create a Docker host: Alpine Linux running dockerd, reached through <vm dir>/docker.sock (--disk is its data disk)")
+    var docker = false
+
+    @Flag(help: "With --docker: don't share your home folder into the guest (it's mounted at the same path by default)")
+    var noHomeShare = false
+
     func run() throws {
         let nets: [NetworkConfig]? = network.isEmpty
             ? nil
@@ -603,6 +643,26 @@ struct Create: ParsableCommand {
                         .trimmingCharacters(in: .whitespaces)
                 )
             }
+
+        if docker {
+            guard !macos, ipsw == nil, extras == nil else {
+                throw VMCtlError.configError("--docker can't be combined with --macos, --ipsw or --extra-disk")
+            }
+            let ctl = VMCtl()
+            try ctl.createDocker(name: name, cpus: cpus, memory: memory, disk: disk,
+                                 networks: nets, shareHome: !noHomeShare) { print($0); fflush(stdout) }
+            let dir = try ctl.resolveVMDir(name)
+            print("Docker host '\(name)' created in \(dir.path)")
+            let sock = VMCtl.dockerSocket(vmDir: dir).path
+            if ctl.syncDockerAgent() {
+                print("It starts when a docker command uses it:")
+            } else {
+                print("Start with: vmctl start \(shellQuoted(name)); then:")
+            }
+            print("  export DOCKER_HOST=\(shellQuoted("unix://" + sock))   (or: docker context use vmctl)")
+            return
+        }
+        guard !noHomeShare else { throw VMCtlError.configError("--no-home-share needs --docker") }
 
         if macos {
             guard extras == nil else {
@@ -642,5 +702,143 @@ struct Create: ParsableCommand {
         #else
         throw VMCtlError.configError("macOS guests need a Mac with Apple silicon")
         #endif
+    }
+}
+
+// MARK: - set
+
+struct SetCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "set",
+        abstract: "Change a stopped VM's CPUs and memory, and a Docker host's data disk and home share")
+
+    @Argument(help: "VM name")
+    var name: String
+
+    @Option(help: "Number of vCPUs")
+    var cpus: Int?
+
+    @Option(help: "Memory size, e.g. 4G, 512M")
+    var memory: String?
+
+    @Option(help: "Docker hosts: size of the /var/lib/docker disk, e.g. 128G (it can only grow)")
+    var disk: String?
+
+    @Flag(inversion: .prefixedNo,
+          help: "Docker hosts: share your home folder into the guest at the same path")
+    var homeShare: Bool?
+
+    @Option(help: "Docker hosts: minutes without docker use or running containers before an on-demand VM stops (0: never)")
+    var idleMinutes: Int?
+
+    func run() throws {
+        guard cpus != nil || memory != nil || disk != nil || homeShare != nil || idleMinutes != nil else {
+            throw ValidationError("Nothing to change: give --cpus, --memory, --disk, --[no-]home-share or --idle-minutes")
+        }
+        let ctl = VMCtl()
+        let dir = try ctl.resolveVMDir(name)
+        guard !ctl.isRunning(dir: dir) else {
+            throw VMCtlError.configError("\(name) is running: stop it first")
+        }
+        let cfg = try ctl.loadConfig(dir.appendingPathComponent("vm.yaml"))
+        if (disk != nil || homeShare != nil || idleMinutes != nil) && !cfg.vm.isDocker {
+            throw VMCtlError.configError("--disk, --home-share and --idle-minutes are for Docker hosts")
+        }
+        if let cpus, cpus < 1 { throw ValidationError("--cpus must be at least 1") }
+        let memMB = try memory.map { try VMCtl.parseSizeMiB($0) }
+        if cfg.vm.isDocker {
+            try ctl.updateDocker(name: name, dataSize: disk, shareHome: homeShare,
+                                 idleMinutes: idleMinutes)
+        }
+        if cpus != nil || memMB != nil {
+            try ctl.updateConfig(name: name, cpus: cpus, memoryMB: memMB)
+        }
+        print("\(name) updated")
+        if disk != nil { print("The guest grows its file system at the next start") }
+    }
+}
+
+// MARK: - docker
+
+struct DockerCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "docker",
+        abstract: "The Docker host's on-demand start",
+        subcommands: [DockerServe.self, DockerAgentSync.self])
+}
+
+/// Run by launchd when something connects to docker.sock: boots the Docker
+/// host in this process, relays docker.sock and exits when the VM stops.
+struct DockerServe: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "serve",
+        abstract: "Run the Docker host on launchd's socket (launchd runs this)")
+
+    @Argument(help: "Docker host name")
+    var name: String
+
+    func run() throws {
+        let out = UnsafeMutablePointer<UnsafeMutablePointer<Int32>>.allocate(capacity: 1)
+        defer { out.deallocate() }
+        var count = 0
+        let err = launch_activate_socket("Docker", out, &count)
+        guard err == 0, count > 0 else {
+            throw VMCtlError.configError(
+                "vmctl docker serve is run by launchd (launch_activate_socket: \(String(cString: strerror(err))))")
+        }
+        let fds = out.pointee
+        let listenFD = fds[0]
+        free(fds)
+        signal(SIGHUP, SIG_IGN)
+        let vmName = name
+        print("[vmctl] docker serve \(vmName) (PID \(getpid()))")
+        fflush(stdout)
+
+        Task { @MainActor in
+            let ctl = VMCtl()
+            do {
+                try await ctl.start(name: vmName, dockerListenFD: listenFD)
+            } catch {
+                fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                // Turn away the waiting clients, or launchd starts us again at once
+                _ = fcntl(listenFD, F_SETFL, O_NONBLOCK)
+                while true {
+                    let c = accept(listenFD, nil, nil)
+                    if c < 0 { break }
+                    close(c)
+                }
+                Darwin.exit(1)
+            }
+            guard let running = VMCtl.runningVMs[vmName] else { Darwin.exit(1) }
+            installSignalHandlers(ctl: ctl, name: vmName)
+            running.onStopped = { _ in Darwin.exit(0) }
+            let dir = try? ctl.resolveVMDir(vmName)
+            let idle = dir.flatMap { try? ctl.loadConfig($0.appendingPathComponent("vm.yaml")) }?
+                .docker?.idleMinutes ?? DockerSettings.defaultIdleMinutes
+            running.startDockerIdleShutdown(minutes: idle)
+        }
+        dispatchMain()
+    }
+}
+
+/// Installs or updates the LaunchAgent for the Docker host (vmctl does this
+/// itself when it creates or starts one; this is for after a move or rename).
+struct DockerAgentSync: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "install",
+        abstract: "Install or update the Docker host's LaunchAgent")
+
+    func run() throws {
+        let ctl = VMCtl()
+        guard let host = ctl.dockerHost() else {
+            ctl.syncDockerAgent()
+            print("No Docker host; LaunchAgent removed if there was one")
+            return
+        }
+        if ctl.syncDockerAgent(reload: true) {
+            print("LaunchAgent \(VMCtl.dockerAgentLabel) serves \(VMCtl.dockerSocket(vmDir: host.dir).path)")
+        } else {
+            throw VMCtlError.configError("Couldn't install the LaunchAgent (is \(host.name) running?)")
+        }
     }
 }

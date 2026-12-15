@@ -7,7 +7,7 @@ struct NewVMSheet: View {
     @ObservedObject var qemu: QEMUManager
     @Environment(\.dismiss) private var dismiss
 
-    enum Kind { case vz, qemu }
+    enum Kind { case vz, qemu, docker }
 
     @State private var kind: Kind = .vz
     @State private var chosen = false
@@ -20,6 +20,8 @@ struct NewVMSheet: View {
             case .qemu:
                 QEMUCreateView(qemu: qemu, selection: $manager.selectedVM,
                                folders: manager.folders, onBack: { chosen = false })
+            case .docker:
+                CreateDockerView(manager: manager, onBack: { chosen = false })
             }
         } else {
             chooser
@@ -45,6 +47,10 @@ struct NewVMSheet: View {
                         ? "Any architecture: x86_64, aarch64, PowerPC, m68k. Hypervisor.framework, the HybridHypervisor engine or emulation."
                         : "qemuctl isn't installed.")
                     .disabled(!qemu.available)
+                card(.docker, icon: "shippingbox", title: "Docker Host",
+                     detail: existingDocker.map { "You already have one: \($0). vmctl runs a single Docker host." }
+                        ?? "Docker Engine in a small Alpine Linux VM. docker commands on this Mac use it.")
+                    .disabled(existingDocker != nil)
             }
             .padding()
             .frame(maxHeight: .infinity)
@@ -57,14 +63,19 @@ struct NewVMSheet: View {
                 Spacer()
                 Button("Continue") { chosen = true }
                     .keyboardShortcut(.defaultAction)
+                    .disabled(kind == .docker && existingDocker != nil)
             }
             .padding()
         }
-        .frame(width: 480, height: 300)
+        .frame(width: 660, height: 300)
     }
+
+    /// The Docker host, if there is one: there can only be one.
+    private var existingDocker: String? { manager.vms.first(where: \.isDocker)?.name }
 
     private func card(_ k: Kind, icon: String, title: String, detail: String) -> some View {
         let selected = kind == k
+        let unavailable = (k == .qemu && !qemu.available) || (k == .docker && existingDocker != nil)
         return VStack(spacing: 8) {
             Image(systemName: icon)
                 .font(.system(size: 32))
@@ -85,6 +96,7 @@ struct NewVMSheet: View {
             .fill(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06)))
         .overlay(RoundedRectangle(cornerRadius: 8)
             .stroke(selected ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: selected ? 2 : 1))
+        .opacity(unavailable ? 0.45 : 1)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { kind = k; chosen = true }
         .onTapGesture { kind = k }
