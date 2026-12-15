@@ -835,7 +835,7 @@ struct DockerAgentSync: ParsableCommand {
             print("No Docker host; LaunchAgent removed if there was one")
             return
         }
-        if ctl.syncDockerAgent() {
+        if ctl.syncDockerAgent(reload: true) {
             print("LaunchAgent \(VMCtl.dockerAgentLabel) serves \(VMCtl.dockerSocket(vmDir: host.dir).path)")
         } else {
             throw VMCtlError.configError("Couldn't install the LaunchAgent (is \(host.name) running?)")

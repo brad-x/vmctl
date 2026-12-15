@@ -65,6 +65,52 @@ extension VMCtl {
     /// The virtiofs tag of <vm dir>/guest (apkovl and package cache).
     static let dockerGuestTag = "vmctl"
 
+    /// The virtiofs tag of the Rosetta share (Apple silicon).
+    static let rosettaTag = "rosetta"
+
+    /// Whether Rosetta for Linux can be shared into a VM: Apple silicon with
+    /// Rosetta installed.
+    public static var rosettaAvailable: Bool {
+        #if arch(arm64)
+        return VZLinuxRosettaDirectoryShare.availability == .installed
+        #else
+        return false
+        #endif
+    }
+
+    /// Why Rosetta isn't shared, for the log.
+    static var rosettaStatus: String {
+        #if arch(arm64)
+        return VZLinuxRosettaDirectoryShare.availability == .notInstalled
+            ? "not installed (softwareupdate --install-rosetta)" : "not supported"
+        #else
+        return "not available on Intel Macs"
+        #endif
+    }
+
+    /// Asks macOS to install Rosetta (it shows its own dialog) if it's
+    /// missing on Apple silicon. Returns whether it's there afterwards.
+    @discardableResult
+    public static func installRosettaIfNeeded() -> Bool {
+        #if arch(arm64)
+        guard VZLinuxRosettaDirectoryShare.availability == .notInstalled else { return rosettaAvailable }
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            VZLinuxRosettaDirectoryShare.installRosetta { _ in done.signal() }
+        }
+        if Thread.isMainThread {
+            while done.wait(timeout: .now()) == .timedOut {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            }
+        } else {
+            done.wait()
+        }
+        return rosettaAvailable
+        #else
+        return false
+        #endif
+    }
+
     /// The folder holding a Docker host's apkovl and package cache.
     public static func dockerGuestDir(vmDir: URL) -> URL {
         vmDir.appendingPathComponent("guest")
@@ -256,6 +302,14 @@ extension VMCtl {
         let release = try Self.latestAlpineRelease()
         _ = try Self.fetchAlpineBootFiles(version: release.version, branch: release.branch,
                                           progress: progress)
+        #if arch(arm64)
+        if !Self.rosettaAvailable {
+            progress("Installing Rosetta, for x86-64 images…")
+            if !Self.installRosettaIfNeeded() {
+                progress("Rosetta isn't installed: only arm64 images will run")
+            }
+        }
+        #endif
 
         try FileManager.default.createDirectory(
             at: vmDir.appendingPathComponent("mac_addrs"), withIntermediateDirectories: true)
@@ -373,11 +427,11 @@ extension VMCtl {
     /// Writes <vm dir>/guest/vmctl.apkovl.tar.gz, the guest's /etc, and
     /// makes sure the package cache folder exists.
     func writeDockerApkovl(vmCfg: VMSettings, docker: DockerSettings,
-                           vmDir: URL, workDir: URL) throws {
+                           vmDir: URL, workDir: URL, rosetta: Bool) throws {
         let fm = FileManager.default
         let stage = workDir.appendingPathComponent("apkovl")
         try? fm.removeItem(at: stage)
-        try writeDockerGuestFiles(vmCfg: vmCfg, docker: docker, into: stage)
+        try writeDockerGuestFiles(vmCfg: vmCfg, docker: docker, rosetta: rosetta, into: stage)
         let guestDir = Self.dockerGuestDir(vmDir: vmDir)
         try fm.createDirectory(at: guestDir.appendingPathComponent("cache"),
                                withIntermediateDirectories: true)
@@ -418,8 +472,17 @@ extension VMCtl {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
+    /// The binfmt_misc rule handing x86-64 ELF programs to Rosetta (Apple's,
+    /// from "Running Intel binaries in Linux VMs with Rosetta"; the kernel
+    /// decodes the \x escapes).
+    static let rosettaBinfmt = ":rosetta:M::"
+        + "\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x3e\\x00:"
+        + "\\xff\\xff\\xff\\xff\\xff\\xfe\\xfe\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:"
+        + "/media/rosetta/rosetta:CF"
+
     /// The guest's /etc, under `root`.
-    func writeDockerGuestFiles(vmCfg: VMSettings, docker: DockerSettings, into root: URL) throws {
+    func writeDockerGuestFiles(vmCfg: VMSettings, docker: DockerSettings, rosetta: Bool,
+                               into root: URL) throws {
         let fm = FileManager.default
         func write(_ path: String, _ text: String, executable: Bool = false) throws {
             let url = root.appendingPathComponent(path)
@@ -458,6 +521,7 @@ extension VMCtl {
         if docker.share_home {
             conf += "HOME_SHARE=\(Self.shellValue(Self.hostHome))\nHOME_TAG=\(Self.dockerHomeTag)\n"
         }
+        if rosetta { conf += "ROSETTA_TAG=\(Self.rosettaTag)\n" }
         conf += "DOCKER_VSOCK_PORT=\(Self.dockerVsockPort)\nSHUTDOWN_VSOCK_PORT=\(Self.shutdownVsockPort)\n"
         try write("etc/vmctl/config", conf)
 
@@ -539,6 +603,19 @@ extension VMCtl {
 
             start() {
             \t. /etc/vmctl/config
+            \tif [ -n "$ROSETTA_TAG" ]; then
+            \t\t# Rosetta runs x86-64 programs. F: the kernel opens it now, so
+            \t\t# it works inside containers too.
+            \t\tebegin "Registering Rosetta for x86-64 programs"
+            \t\tmkdir -p /media/rosetta
+            \t\tmountinfo --quiet /media/rosetta || mount -t virtiofs -o ro "$ROSETTA_TAG" /media/rosetta
+            \t\tmodprobe -q binfmt_misc
+            \t\tmountinfo --quiet /proc/sys/fs/binfmt_misc ||
+            \t\t\tmount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+            \t\t[ -e /proc/sys/fs/binfmt_misc/rosetta ] ||
+            \t\t\tprintf '%s' '\(Self.rosettaBinfmt)' > /proc/sys/fs/binfmt_misc/register
+            \t\teend $?
+            \tfi
             \t[ -n "$HOME_SHARE" ] || return 0
             \tebegin "Mounting $HOME_SHARE"
             \tmkdir -p "$HOME_SHARE"
@@ -639,7 +716,10 @@ extension VMCtl {
             throw VMCtlError.configError(
                 "Alpine \(docker.alpine) boot files are missing from \(bootDir.path)")
         }
-        try writeDockerApkovl(vmCfg: vmCfg, docker: docker, vmDir: vmDir, workDir: workDir)
+        let rosetta = Self.rosettaAvailable
+        try writeDockerApkovl(vmCfg: vmCfg, docker: docker, vmDir: vmDir, workDir: workDir,
+                              rosetta: rosetta)
+        logFH.write(Data("[vmctl] Rosetta: \(rosetta ? "shared" : Self.rosettaStatus)\n".utf8))
 
         let config = VZVirtualMachineConfiguration()
         config.cpuCount = vmCfg.cpus
@@ -687,6 +767,13 @@ extension VMCtl {
                 directory: VZSharedDirectory(url: URL(fileURLWithPath: Self.hostHome), readOnly: false))
             shares.append(dev)
         }
+        #if arch(arm64)
+        if rosetta {
+            let dev = VZVirtioFileSystemDeviceConfiguration(tag: Self.rosettaTag)
+            dev.share = try VZLinuxRosettaDirectoryShare()
+            shares.append(dev)
+        }
+        #endif
         for sf in sharedFolders {
             let dev = VZVirtioFileSystemDeviceConfiguration(tag: sf.tag)
             dev.share = VZSingleDirectoryShare(

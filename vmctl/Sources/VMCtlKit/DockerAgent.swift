@@ -62,7 +62,10 @@ extension VMCtl {
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return -1 }
-        p.waitUntilExit()
+        // kickstart can hang on a job launchd has given up on
+        let deadline = Date().addingTimeInterval(10)
+        while p.isRunning && Date() < deadline { usleep(50_000) }
+        if p.isRunning { p.terminate(); return -1 }
         return p.terminationStatus
     }
 
@@ -80,8 +83,10 @@ extension VMCtl {
     /// Installs, updates or removes the LaunchAgent to match the Docker host.
     /// Leaves it alone while the VM runs (it's the agent's process). Cheap
     /// when nothing changed: it compares the plist with the one installed.
+    /// `reload` loads it again even so (launchd stops spawning a job whose
+    /// program failed to run).
     @discardableResult
-    public func syncDockerAgent() -> Bool {
+    public func syncDockerAgent(reload: Bool = false) -> Bool {
         let fm = FileManager.default
         let plistURL = Self.dockerAgentPlist
         let label = Self.dockerAgentLabel
@@ -113,7 +118,7 @@ extension VMCtl {
         ]
         guard let data = try? PropertyListSerialization.data(
             fromPropertyList: plist, format: .xml, options: 0) else { return false }
-        if let current = try? Data(contentsOf: plistURL), current == data { return true }
+        if !reload, let current = try? Data(contentsOf: plistURL), current == data { return true }
 
         _ = Self.launchctl(["bootout", "\(Self.guiDomain)/\(label)"])
         do {
@@ -161,7 +166,12 @@ extension VMCtl {
         }
         let dir = try resolveVMDir(name)
         if isRunning(dir: dir) { throw VMCtlError.vmAlreadyRunning(name) }
-        guard Self.launchctl(["kickstart", "\(Self.guiDomain)/\(Self.dockerAgentLabel)"]) == 0 else {
+        let job = "\(Self.guiDomain)/\(Self.dockerAgentLabel)"
+        if Self.launchctl(["kickstart", job]) != 0 {
+            // launchd may have given up on the job: load it again
+            syncDockerAgent(reload: true)
+        }
+        guard Self.launchctl(["kickstart", job]) == 0 else {
             throw VMCtlError.startFailed(name, "launchctl kickstart \(Self.dockerAgentLabel) failed")
         }
         let deadline = Date().addingTimeInterval(30)
