@@ -797,6 +797,15 @@ struct DockerServe: ParsableCommand {
         Task { @MainActor in
             let ctl = VMCtl()
             do {
+                // A launchd job only reaches folders that need permission
+                // (another volume, Documents…) with Full Disk Access
+                let home = VMCtl.vmctlHome.resolvingSymlinksInPath().path
+                if (try? FileManager.default.contentsOfDirectory(atPath: home)) == nil, errno == EPERM {
+                    throw VMCtlError.configError(
+                        "macOS doesn't let vmctl into \(home) when launchd starts it. "
+                        + "Give \(resolveExecutablePath()) Full Disk Access in System Settings → "
+                        + "Privacy & Security, then run a docker command again")
+                }
                 try await ctl.start(name: vmName, dockerListenFD: listenFD)
             } catch {
                 fputs("ERROR: \(error.localizedDescription)\n", stderr)
