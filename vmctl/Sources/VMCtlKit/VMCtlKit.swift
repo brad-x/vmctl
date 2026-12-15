@@ -27,11 +27,13 @@ public struct VMConfig: Codable {
     public var networks: [NetworkConfig]
     public var extra_disks: [ExtraDiskConfig]?
     public var shared_folders: [SharedFolderConfig]?
+    /// Docker hosts only (os: docker)
+    public var docker: DockerSettings?
 
     public init(vm: VMSettings, networks: [NetworkConfig], extra_disks: [ExtraDiskConfig]? = nil,
-                shared_folders: [SharedFolderConfig]? = nil) {
+                shared_folders: [SharedFolderConfig]? = nil, docker: DockerSettings? = nil) {
         self.vm = vm; self.networks = networks; self.extra_disks = extra_disks
-        self.shared_folders = shared_folders
+        self.shared_folders = shared_folders; self.docker = docker
     }
 }
 
@@ -110,6 +112,10 @@ public struct VMEntry: Codable, Identifiable {
     public let shared_folders: [SharedFolderConfig]?
     /// The folder under ~/.vmctl it's in ("Linux"), nil at the top level.
     public let folder: String?
+    /// vm.yaml's os: "macos", "docker", nil for Linux/EFI guests
+    public let os: String?
+
+    public var isDocker: Bool { os == "docker" }
 
     public struct InterfaceInfo: Codable {
         public let mac: String
@@ -134,11 +140,11 @@ public struct VMEntry: Codable, Identifiable {
     public init(name: String, dir: String, status: String, pid: Int?,
                 started_at: String?, cpus: Int?, memory_mb: Int?,
                 interfaces: [String: InterfaceInfo], shared_folders: [SharedFolderConfig]?,
-                folder: String? = nil) {
+                folder: String? = nil, os: String? = nil) {
         self.name = name; self.dir = dir; self.status = status; self.pid = pid
         self.started_at = started_at; self.cpus = cpus; self.memory_mb = memory_mb
         self.interfaces = interfaces; self.shared_folders = shared_folders
-        self.folder = folder
+        self.folder = folder; self.os = os
     }
 }
 
@@ -173,6 +179,13 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
         public let helperProcess: Process
         public let clientSocketPath: String
     }
+
+    /// A Docker host's docker.sock relay
+    public var dockerRelay: DockerRelay?
+
+    /// A guest that powers off when this vsock port is connected to; tried
+    /// before ACPI
+    public var shutdownVsockPort: UInt32?
 
     public private(set) var didCleanup = false
     private var stopContinuation: CheckedContinuation<Void, Never>?
@@ -324,6 +337,12 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
             return
         }
 
+        if let port = shutdownVsockPort,
+           let dev = machine.socketDevices.first as? VZVirtioSocketDevice {
+            log("Requesting shutdown over vsock port \(port) for VM '\(name)'")
+            if let conn = try? await dev.connect(toPort: port) { conn.close() }
+        }
+
         // Request graceful ACPI shutdown
         log("Requesting ACPI shutdown for VM '\(name)' (timeout: \(Int(acpiTimeout))s)")
         try? machine.requestStop()
@@ -351,6 +370,8 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
 
         // Tear down the control socket listener
         stopControlListener()
+        dockerRelay?.stop()
+        dockerRelay = nil
 
         log("Cleaning up VM '\(name)'")
         for net in networks {
@@ -1236,7 +1257,7 @@ public class VMCtl {
                 name: cfg.vm.name, dir: dir.path, status: status, pid: pid,
                 started_at: startedAt, cpus: cfg.vm.cpus, memory_mb: cfg.vm.memory_mb,
                 interfaces: ifaces, shared_folders: cfg.shared_folders,
-                folder: Self.folder(of: dir)
+                folder: Self.folder(of: dir), os: cfg.vm.os
             ))
         }
         return results
@@ -1397,7 +1418,25 @@ public class VMCtl {
 
         // Build Virtualization.framework configuration
         let vzConfig: VZVirtualMachineConfiguration
-        if vmCfg.isMacOS {
+        if vmCfg.isDocker {
+            do {
+                guard let docker = cfg.docker else {
+                    throw VMCtlError.configError("\(paths.config.path) has no docker: section")
+                }
+                guard iso == nil, !gui else {
+                    throw VMCtlError.configError("Docker hosts have no display and boot no ISO")
+                }
+                vzConfig = try buildDockerConfiguration(
+                    vmCfg: vmCfg, docker: docker, vmDir: dir, diskURL: diskURL,
+                    networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
+                    sharedFolders: cfg.shared_folders ?? [],
+                    workDir: URL(fileURLWithPath: tmpDir), logFH: logFH)
+            } catch {
+                for net in networkInfos where net.process.isRunning { net.process.terminate() }
+                try? FileManager.default.removeItem(atPath: tmpDir)
+                throw error
+            }
+        } else if vmCfg.isMacOS {
             #if arch(arm64)
             vzConfig = try buildMacConfiguration(
                 vmCfg: vmCfg, vmDir: dir, diskURL: diskURL,
@@ -1437,6 +1476,21 @@ public class VMCtl {
             statePath: paths.state, logHandle: logFH, tmpDir: tmpDir
         )
         Self.runningVMs[vmCfg.name] = running
+
+        // A Docker host's socket exists before `vmctl start` returns, so
+        // docker commands run right after it wait for dockerd
+        if vmCfg.isDocker {
+            let relay = DockerRelay(
+                socketPath: Self.dockerSocket(vmDir: dir).path, machine: machine,
+                port: Self.dockerVsockPort, log: log)
+            do {
+                try relay.start()
+                running.dockerRelay = relay
+            } catch {
+                log("Docker socket: \(error.localizedDescription)")
+            }
+            running.shutdownVsockPort = Self.shutdownVsockPort
+        }
 
         // Write state file (for display info and stale-state detection on relaunch)
         saveState(paths.state, hostPID: Int(ProcessInfo.processInfo.processIdentifier),

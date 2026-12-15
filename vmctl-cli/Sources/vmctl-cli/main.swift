@@ -10,7 +10,7 @@ struct VMCtlCLI: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "vmctl",
         abstract: "VM lifecycle manager backed by Virtualization.framework",
-        subcommands: [Start.self, Stop.self, Status.self, List.self, Create.self]
+        subcommands: [Start.self, Stop.self, Status.self, List.self, Create.self, SetCommand.self]
     )
 }
 
@@ -199,6 +199,11 @@ struct Start: ParsableCommand {
                 for net in state.networks {
                     let ip = VMCtl.lookupIP(forMAC: net.mac)
                     print("  \(net.name): mac=\(net.mac)\(ip.map { " ip=\($0)" } ?? "")")
+                }
+                if let cfg = try? ctl.loadConfig(paths.config), cfg.vm.isDocker {
+                    let sock = VMCtl.dockerSocket(vmDir: dir).path
+                    print("Docker: export DOCKER_HOST=\(shellQuoted("unix://" + sock))")
+                    print("  (docker commands wait while the VM boots)")
                 }
                 return // back to the shell
             }
@@ -503,7 +508,7 @@ struct List: ParsableCommand {
                 name: cfg.vm.name, dir: dir.path, status: status, pid: pid,
                 started_at: startedAt, cpus: cfg.vm.cpus, memory_mb: cfg.vm.memory_mb,
                 interfaces: ifaces, shared_folders: cfg.shared_folders,
-                folder: VMCtl.folder(of: dir)))
+                folder: VMCtl.folder(of: dir), os: cfg.vm.os))
         }
 
         if results.isEmpty { print("No VMs found in \(VMCtl.vmctlHome.path)"); return }
@@ -586,6 +591,12 @@ struct Create: ParsableCommand {
     @Option(help: "Restore image (.ipsw) for --macos (default: the newest one this Mac supports, downloaded to ~/.vmctl/.ipsw)")
     var ipsw: String?
 
+    @Flag(help: "Create a Docker host: Alpine Linux running dockerd, reached through <vm dir>/docker.sock (--disk is its data disk)")
+    var docker = false
+
+    @Flag(help: "With --docker: don't share your home folder into the guest (it's mounted at the same path by default)")
+    var noHomeShare = false
+
     func run() throws {
         let nets: [NetworkConfig]? = network.isEmpty
             ? nil
@@ -603,6 +614,20 @@ struct Create: ParsableCommand {
                         .trimmingCharacters(in: .whitespaces)
                 )
             }
+
+        if docker {
+            guard !macos, ipsw == nil, extras == nil else {
+                throw VMCtlError.configError("--docker can't be combined with --macos, --ipsw or --extra-disk")
+            }
+            let ctl = VMCtl()
+            try ctl.createDocker(name: name, cpus: cpus, memory: memory, disk: disk,
+                                 networks: nets, shareHome: !noHomeShare) { print($0); fflush(stdout) }
+            let dir = try ctl.resolveVMDir(name)
+            print("Docker host '\(name)' created in \(dir.path)")
+            print("Start with: vmctl start \(shellQuoted(name))")
+            return
+        }
+        guard !noHomeShare else { throw VMCtlError.configError("--no-home-share needs --docker") }
 
         if macos {
             guard extras == nil else {
@@ -642,5 +667,54 @@ struct Create: ParsableCommand {
         #else
         throw VMCtlError.configError("macOS guests need a Mac with Apple silicon")
         #endif
+    }
+}
+
+// MARK: - set
+
+struct SetCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "set",
+        abstract: "Change a stopped VM's CPUs and memory, and a Docker host's data disk and home share")
+
+    @Argument(help: "VM name")
+    var name: String
+
+    @Option(help: "Number of vCPUs")
+    var cpus: Int?
+
+    @Option(help: "Memory size, e.g. 4G, 512M")
+    var memory: String?
+
+    @Option(help: "Docker hosts: size of the /var/lib/docker disk, e.g. 128G (it can only grow)")
+    var disk: String?
+
+    @Flag(inversion: .prefixedNo,
+          help: "Docker hosts: share your home folder into the guest at the same path")
+    var homeShare: Bool?
+
+    func run() throws {
+        guard cpus != nil || memory != nil || disk != nil || homeShare != nil else {
+            throw ValidationError("Nothing to change: give --cpus, --memory, --disk or --[no-]home-share")
+        }
+        let ctl = VMCtl()
+        let dir = try ctl.resolveVMDir(name)
+        guard !ctl.isRunning(dir: dir) else {
+            throw VMCtlError.configError("\(name) is running: stop it first")
+        }
+        let cfg = try ctl.loadConfig(dir.appendingPathComponent("vm.yaml"))
+        if (disk != nil || homeShare != nil) && !cfg.vm.isDocker {
+            throw VMCtlError.configError("--disk and --home-share are for Docker hosts")
+        }
+        if let cpus, cpus < 1 { throw ValidationError("--cpus must be at least 1") }
+        let memMB = try memory.map { try VMCtl.parseSizeMiB($0) }
+        if cfg.vm.isDocker {
+            try ctl.updateDocker(name: name, dataSize: disk, shareHome: homeShare)
+        }
+        if cpus != nil || memMB != nil {
+            try ctl.updateConfig(name: name, cpus: cpus, memoryMB: memMB)
+        }
+        print("\(name) updated")
+        if disk != nil { print("The guest grows its file system at the next start") }
     }
 }

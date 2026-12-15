@@ -274,7 +274,7 @@ struct SidebarView: View {
                 Text(vm.name)
                     .font(.system(size: 13))
                 Spacer()
-                HypervisorBadge(hypervisor: .vz)
+                HypervisorBadge(hypervisor: vm.isDocker ? .docker : .vz)
             }
             .tag(vm.name)
             .padding(.vertical, 4)
@@ -414,9 +414,13 @@ struct DetailView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     HStack(alignment: .top, spacing: 16) {
                         infoSection
-                        sharedFoldersSection
+                        if vm.isDocker {
+                            DockerSettingsSection(vm: vm, manager: manager)
+                        } else {
+                            sharedFoldersSection
+                        }
                     }
-                    actionsSection
+                    if !vm.isDocker { actionsSection }
                     networkSection
                 }
                 .padding(24)
@@ -457,8 +461,8 @@ struct DetailView: View {
                         let w = customResolution ? Int(resWidth) : nil
                         let h = customResolution ? Int(resHeight) : nil
                         await manager.start(vm.name,
-                            iso: isoPath.isEmpty ? nil : isoPath,
-                            gui: enableGUI,
+                            iso: isoPath.isEmpty || vm.isDocker ? nil : isoPath,
+                            gui: enableGUI && !vm.isDocker,
                             displayWidth: w, displayHeight: h)
                     }
                 } label: {
