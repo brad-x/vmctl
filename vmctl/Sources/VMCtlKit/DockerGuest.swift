@@ -30,10 +30,19 @@ public struct DockerSettings: Codable {
     public var branch: String
     /// Mount the user's home folder at the same path in the guest
     public var share_home: Bool
+    /// Minutes without docker connections or running containers after
+    /// which a VM started on demand shuts down (0: never; unset: 15)
+    public var idle_minutes: Int?
 
-    public init(alpine: String, branch: String, share_home: Bool) {
+    public init(alpine: String, branch: String, share_home: Bool, idle_minutes: Int? = nil) {
         self.alpine = alpine; self.branch = branch; self.share_home = share_home
+        self.idle_minutes = idle_minutes
     }
+
+    public static let defaultIdleMinutes = 15
+
+    /// The idle shutdown time in effect, in minutes (0: never).
+    public var idleMinutes: Int { max(0, idle_minutes ?? Self.defaultIdleMinutes) }
 }
 
 extension VMSettings {
@@ -308,7 +317,8 @@ extension VMCtl {
 
     /// Changes a stopped Docker host's data disk size (grow only: the guest
     /// grows the file system at its next start) and home folder share.
-    public func updateDocker(name: String, dataSize: String? = nil, shareHome: Bool? = nil) throws {
+    public func updateDocker(name: String, dataSize: String? = nil, shareHome: Bool? = nil,
+                             idleMinutes: Int? = nil) throws {
         let dir = try resolveVMDir(name)
         let cfgPath = dir.appendingPathComponent("vm.yaml")
         var cfg = try loadConfig(cfgPath)
@@ -333,8 +343,14 @@ extension VMCtl {
                 try fh.truncate(atOffset: bytes)
             }
         }
-        if let shareHome {
-            cfg.docker?.share_home = shareHome
+        if shareHome != nil || idleMinutes != nil {
+            if let shareHome { cfg.docker?.share_home = shareHome }
+            if let idleMinutes {
+                guard idleMinutes >= 0 else {
+                    throw VMCtlError.configError("The idle time is in minutes, 0 or more")
+                }
+                cfg.docker?.idle_minutes = idleMinutes
+            }
             try saveConfig(cfg, to: cfgPath)
         }
     }
@@ -704,16 +720,53 @@ public final class DockerRelay {
     private let connectTimeout: TimeInterval
     private let log: (String) -> Void
     private var source: DispatchSourceRead?
+    /// A listening socket launchd made and owns the path of
+    private let inheritedFD: Int32?
+    private let lock = NSLock()
+    private var active = 0
+    private var lastActivity = Date()
 
     init(socketPath: String, machine: VZVirtualMachine, port: UInt32,
+         listenFD: Int32? = nil,
          connectTimeout: TimeInterval = 180, log: @escaping (String) -> Void) {
         self.socketPath = socketPath; self.machine = machine; self.port = port
+        self.inheritedFD = listenFD
         self.connectTimeout = connectTimeout; self.log = log
     }
+
+    /// Connections open now, and when the last one closed (or opened).
+    public var activity: (open: Int, last: Date) {
+        lock.lock(); defer { lock.unlock() }
+        return (active, lastActivity)
+    }
+
+    private func opened() { lock.lock(); active += 1; lastActivity = Date(); lock.unlock() }
+    private func closed() { lock.lock(); active -= 1; lastActivity = Date(); lock.unlock() }
 
     public func start() throws {
         // A client that hangs up mid-write must not kill the VM's process
         signal(SIGPIPE, SIG_IGN)
+        let fd: Int32
+        if let inheritedFD {
+            fd = inheritedFD
+        } else {
+            fd = try bindSocket()
+        }
+        let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global())
+        src.setEventHandler { [weak self] in
+            let client = accept(fd, nil, nil)
+            guard client >= 0 else { return }
+            guard let self else { close(client); return }
+            self.opened()
+            self.connectGuest(client: client, deadline: Date().addingTimeInterval(self.connectTimeout))
+        }
+        src.setCancelHandler { close(fd) }
+        src.resume()
+        source = src
+        log("Docker socket at \(socketPath)\(inheritedFD != nil ? " (from launchd)" : "")")
+    }
+
+    private func bindSocket() throws -> Int32 {
         try? FileManager.default.removeItem(atPath: socketPath)
         guard socketPath.utf8.count < 104 else {
             throw VMCtlError.socketError("\(socketPath) is too long for a Unix socket")
@@ -736,23 +789,17 @@ public final class DockerRelay {
             throw VMCtlError.socketError("\(socketPath): \(err)")
         }
         chmod(socketPath, 0o600)
-        let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global())
-        src.setEventHandler { [weak self] in
-            let client = accept(fd, nil, nil)
-            guard client >= 0 else { return }
-            guard let self else { close(client); return }
-            self.connectGuest(client: client, deadline: Date().addingTimeInterval(self.connectTimeout))
-        }
-        src.setCancelHandler { close(fd) }
-        src.resume()
-        source = src
-        log("Docker socket at \(socketPath)")
+        return fd
     }
 
+    /// Stops accepting connections. Under launchd the socket stays: new
+    /// connections wait there and start the VM again.
     public func stop() {
         source?.cancel()
         source = nil
-        try? FileManager.default.removeItem(atPath: socketPath)
+        if inheritedFD == nil {
+            try? FileManager.default.removeItem(atPath: socketPath)
+        }
     }
 
     /// Connects to the guest's vsock port, retrying until dockerd listens.
@@ -767,6 +814,7 @@ public final class DockerRelay {
             guard machine.state == .running,
                   let dev = machine.socketDevices.first as? VZVirtioSocketDevice else {
                 close(client)
+                closed()
                 return
             }
             dev.connect(toPort: port) { [self] result in
@@ -781,6 +829,7 @@ public final class DockerRelay {
                     } else {
                         log("Docker socket: dockerd didn't answer on vsock port \(port)")
                         close(client)
+                        closed()
                     }
                 }
             }
@@ -813,9 +862,10 @@ public final class DockerRelay {
                 group.leave()
             }
         }
-        group.notify(queue: .global()) {
+        group.notify(queue: .global()) { [self] in
             close(client)
             guest.close()
+            closed()
         }
     }
 }

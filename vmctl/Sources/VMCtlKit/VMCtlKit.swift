@@ -187,6 +187,9 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     /// before ACPI
     public var shutdownVsockPort: UInt32?
 
+    /// The Docker host's idle shutdown check
+    var idleTimer: DispatchSourceTimer?
+
     public private(set) var didCleanup = false
     private var stopContinuation: CheckedContinuation<Void, Never>?
     public var onStopped: ((String) -> Void)?
@@ -207,6 +210,8 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     private func log(_ msg: String) {
         logHandle?.write(Data("[vmctl] \(msg)\n".utf8))
     }
+
+    func logLine(_ msg: String) { log(msg) }
 
     // MARK: Control Socket
 
@@ -372,6 +377,8 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
         stopControlListener()
         dockerRelay?.stop()
         dockerRelay = nil
+        idleTimer?.cancel()
+        idleTimer = nil
 
         log("Cleaning up VM '\(name)'")
         for net in networks {
@@ -1315,7 +1322,8 @@ public class VMCtl {
 
     @MainActor
     public func start(name: String, iso: String? = nil, gui: Bool = false,
-                      displayWidth: Int? = nil, displayHeight: Int? = nil) async throws {
+                      displayWidth: Int? = nil, displayHeight: Int? = nil,
+                      dockerListenFD: Int32? = nil) async throws {
         let missing = Self.resolveDependencies()
         if !missing.isEmpty {
             throw VMCtlError.configError("Missing dependencies:\n" + missing.joined(separator: "\n"))
@@ -1482,7 +1490,7 @@ public class VMCtl {
         if vmCfg.isDocker {
             let relay = DockerRelay(
                 socketPath: Self.dockerSocket(vmDir: dir).path, machine: machine,
-                port: Self.dockerVsockPort, log: log)
+                port: Self.dockerVsockPort, listenFD: dockerListenFD, log: log)
             do {
                 try relay.start()
                 running.dockerRelay = relay

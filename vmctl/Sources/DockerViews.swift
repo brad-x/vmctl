@@ -156,6 +156,7 @@ struct DockerSettingsSection: View {
     @State private var settings: DockerSettings?
     @State private var currentBytes: UInt64 = 0
     @State private var diskGB = ""
+    @State private var idle = ""
     @State private var copied = false
 
     private var socketPath: String {
@@ -217,6 +218,30 @@ struct DockerSettingsSection: View {
                     .toggleStyle(.checkbox)
                     .disabled(vm.isRunning)
                 }
+                GridRow {
+                    lbl("Idle stop")
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            TextField("", text: $idle)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 50)
+                                .disabled(vm.isRunning)
+                                .onChange(of: idle) { v in
+                                    let d = v.filter(\.isNumber)
+                                    if d != v { idle = d }
+                                }
+                                .onSubmit { setIdle() }
+                            Text("minutes").foregroundColor(.secondary)
+                            if !vm.isRunning, let m = Int(idle), m != settings?.idleMinutes {
+                                Button("Set") { setIdle() }.controlSize(.small)
+                            }
+                        }
+                        Text("Started by a docker command, it stops after this long with no docker use and no running containers. 0: never.")
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 if let settings {
                     GridRow {
                         lbl("Alpine")
@@ -244,6 +269,17 @@ struct DockerSettingsSection: View {
         settings = (try? ctl.loadConfig(URL(fileURLWithPath: vm.dir).appendingPathComponent("vm.yaml")))?.docker
         currentBytes = (try? ctl.dockerDataSize(name: vm.name)) ?? 0
         diskGB = String(currentGB)
+        idle = String(settings?.idleMinutes ?? DockerSettings.defaultIdleMinutes)
+    }
+
+    private func setIdle() {
+        guard let m = Int(idle) else { return }
+        do {
+            try VMCtl().updateDocker(name: vm.name, idleMinutes: m)
+            load()
+        } catch {
+            manager.lastError = error.localizedDescription
+        }
     }
 
     private func grow() {
