@@ -49,6 +49,15 @@ final class UsageMonitor: ObservableObject {
     @Published private(set) var host: HostUsage?
     @Published private(set) var vms: [String: ProcessUsage] = [:]
 
+    /// Samples kept for the charts: 5 minutes at one per 2 s
+    static let historyLength = 150
+    /// Oldest first, per running VM
+    @Published private(set) var vmHistory: [String: [ProcessUsage]] = [:]
+    /// Oldest first
+    @Published private(set) var hostHistory: [HostUsage] = []
+    /// All running VMs together, oldest first
+    @Published private(set) var totalsHistory: [ProcessUsage] = []
+
     private let sampler = Sampler()
 
     /// Samples now; call every couple of seconds with the running VMs.
@@ -57,6 +66,16 @@ final class UsageMonitor: ObservableObject {
         let (h, v) = await Task.detached { s.sample(probes) }.value
         if h != host { host = h }
         if v != vms { vms = v }
+
+        func appended<T>(_ list: [T], _ x: T) -> [T] {
+            Array((list + [x]).suffix(Self.historyLength))
+        }
+        var vh: [String: [ProcessUsage]] = [:]
+        for (id, u) in v { vh[id] = appended(vmHistory[id] ?? [], u) }
+        vmHistory = vh
+        if let h { hostHistory = appended(hostHistory, h) }
+        let t = vmTotals
+        totalsHistory = appended(totalsHistory, ProcessUsage(cpu: t.cpu, footprint: t.footprint))
     }
 
     /// The VMs' combined use: percent of one core and bytes.
@@ -238,26 +257,52 @@ nonisolated enum UsageFormat {
     }
 }
 
-/// A thin bar, 0…1.
-struct UsageBar: View {
-    var value: Double
-    var width: CGFloat? = nil
+/// Recent values as a filled area, oldest at the left, newest at the right
+/// edge; slots not filled yet stay empty. Values are 0…1 (nil: no sample).
+struct HistoryChart: View {
+    var values: [Double?]
+    var capacity: Int = UsageMonitor.historyLength
+    var height: CGFloat = 32
 
     var body: some View {
-        GeometryReader { g in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.secondary.opacity(0.18))
-                Capsule()
-                    .fill(color)
-                    .frame(width: max(0, min(1, value)) * g.size.width)
+        Canvas { ctx, size in
+            let bg = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: min(4, size.height / 4))
+            ctx.fill(bg, with: .color(Color.secondary.opacity(0.12)))
+            guard !values.isEmpty else { return }
+            let step = size.width / CGFloat(max(capacity - 1, 1))
+            let start = CGFloat(capacity - values.count) * step
+            func y(_ v: Double) -> CGFloat { size.height - CGFloat(max(0, min(1, v))) * size.height }
+            var area = Path(), line = Path()
+            var open = false
+            for (i, v) in values.enumerated() {
+                let x = start + CGFloat(i) * step
+                guard let v else {
+                    if open { area.addLine(to: CGPoint(x: x - step, y: size.height)); open = false }
+                    continue
+                }
+                if !open {
+                    area.move(to: CGPoint(x: x, y: size.height))
+                    line.move(to: CGPoint(x: x, y: y(v)))
+                    open = true
+                } else {
+                    line.addLine(to: CGPoint(x: x, y: y(v)))
+                }
+                area.addLine(to: CGPoint(x: x, y: y(v)))
             }
+            if open, let last = values.lastIndex(where: { $0 != nil }) {
+                area.addLine(to: CGPoint(x: start + CGFloat(last) * step, y: size.height))
+            }
+            area.closeSubpath()
+            ctx.clip(to: bg)
+            ctx.fill(area, with: .color(color.opacity(0.35)))
+            ctx.stroke(line, with: .color(color), lineWidth: 1)
         }
-        .frame(width: width, height: 6)
-        .animation(.easeOut(duration: 0.3), value: value)
+        .frame(height: height)
     }
 
     private var color: Color {
-        value >= 0.9 ? .red : value >= 0.7 ? .orange : .accentColor
+        let latest = values.last.flatMap { $0 } ?? 0
+        return latest >= 0.9 ? .red : latest >= 0.7 ? .orange : .accentColor
     }
 }
 
@@ -278,30 +323,34 @@ struct UsageSummaryView: View {
                 .foregroundColor(.secondary)
                 row(vms.count == 1 ? "1 VM" : "\(vms.count) VMs",
                     cpu: vms.cpu.map { $0 / Double(host.cores) },
-                    memory: vms.footprint, of: host.memoryTotal, showTotal: false)
+                    memory: vms.footprint, of: host.memoryTotal, showTotal: false,
+                    cpuHistory: usage.totalsHistory.map { $0.cpu.map { $0 / 100 / Double(host.cores) } },
+                    memoryHistory: usage.totalsHistory.map { Double($0.footprint) / Double(host.memoryTotal) })
                 row("This Mac", cpu: host.cpu, memory: host.memoryUsed, of: host.memoryTotal,
-                    showTotal: true)
+                    showTotal: true,
+                    cpuHistory: usage.hostHistory.map { $0.cpu.map { $0 / 100 } },
+                    memoryHistory: usage.hostHistory.map { Double($0.memoryUsed) / Double($0.memoryTotal) })
             }
             .font(.system(size: 11))
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .help("CPU is a share of all of this Mac's cores. VMs' memory is what they take from this Mac now, not what they're allowed.")
+            .help("The last 5 minutes. CPU is a share of all of this Mac's cores. VMs' memory is what they take from this Mac now, not what they're allowed.")
         }
     }
 
     private func row(_ label: String, cpu: Double?, memory: UInt64, of total: UInt64,
-                     showTotal: Bool) -> some View {
+                     showTotal: Bool, cpuHistory: [Double?], memoryHistory: [Double?]) -> some View {
         GridRow {
             Text(label).foregroundColor(.secondary).lineLimit(1)
             HStack(spacing: 4) {
-                UsageBar(value: (cpu ?? 0) / 100, width: 20)
+                HistoryChart(values: cpuHistory, height: 12).frame(width: 26)
                 Text(cpu.map(UsageFormat.percent) ?? "—")
                     .monospacedDigit()
                     .fixedSize()
                     .frame(minWidth: 28, alignment: .leading)
             }
             HStack(spacing: 4) {
-                UsageBar(value: Double(memory) / Double(max(total, 1)), width: 20)
+                HistoryChart(values: memoryHistory, height: 12).frame(width: 26)
                 Text(showTotal ? "\(UsageFormat.gigabytes(memory))/\(UsageFormat.bytes(total))"
                      : UsageFormat.bytes(memory))
                     .monospacedDigit()
@@ -320,6 +369,8 @@ struct VMUsageSection: View {
     let memoryMB: Int?
     @ObservedObject var usage = UsageMonitor.shared
 
+    private var history: [ProcessUsage] { usage.vmHistory[id] ?? [] }
+
     var body: some View {
         GroupBox("Usage") {
             Group {
@@ -332,22 +383,31 @@ struct VMUsageSection: View {
                         GridRow {
                             lbl("CPU")
                             VStack(alignment: .leading, spacing: 4) {
-                                UsageBar(value: (u.cpu ?? 0) / 100 / Double(max(vcpus ?? 1, 1)))
                                 Text(cpuText(u.cpu))
                                     .font(.system(size: 11))
                                     .foregroundColor(.secondary)
                                     .monospacedDigit()
+                                HistoryChart(values: history.map { $0.cpu.map { $0 / 100 / Double(max(vcpus ?? 1, 1)) } })
                             }
                         }
                         GridRow {
                             lbl("Memory")
                             VStack(alignment: .leading, spacing: 4) {
-                                UsageBar(value: memoryMB.map { Double(u.footprint) / (Double($0) * 1_048_576) } ?? 0)
                                 Text(memoryText(u.footprint))
                                     .font(.system(size: 11))
                                     .foregroundColor(.secondary)
                                     .monospacedDigit()
+                                HistoryChart(values: history.map { s in
+                                    memoryMB.map { Double(s.footprint) / (Double($0) * 1_048_576) }
+                                })
                             }
+                        }
+                        GridRow {
+                            Color.clear.frame(width: 1, height: 1)
+                            Text("Last 5 minutes")
+                                .font(.system(size: 10))
+                                .foregroundColor(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
                         }
                     }
                 } else {

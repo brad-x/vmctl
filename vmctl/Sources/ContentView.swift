@@ -423,8 +423,10 @@ struct DetailView: View {
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 16) {
                             infoSection
-                            VMUsageSection(id: vm.name, isRunning: vm.isRunning,
-                                           vcpus: vm.cpus, memoryMB: vm.memory_mb)
+                            if vm.isRunning {
+                                VMUsageSection(id: vm.name, isRunning: true,
+                                               vcpus: vm.cpus, memoryMB: vm.memory_mb)
+                            }
                         }
                         if vm.isDocker {
                             DockerSettingsSection(vm: vm, manager: manager)
