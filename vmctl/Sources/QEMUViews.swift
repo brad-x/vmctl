@@ -238,7 +238,7 @@ struct QEMUDetailView: View {
                     if vm.isRunning {
                         previewSection
                         VMUsageSection(id: vm.id, isRunning: true, vcpus: vm.vcpuCount,
-                                       memoryMB: vm.string("MEMORY_SIZE_MB").flatMap { Int($0) })
+                                       memoryMB: vm.memoryMB)
                     }
                     instanceSection
                     bootSection
