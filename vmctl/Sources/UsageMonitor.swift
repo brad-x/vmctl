@@ -219,6 +219,20 @@ extension QEMUVM {
         return VMProbe(id: id, pid: pid, disk: nil, hostPID: nil)
     }
 
+    /// MiB from MEMORY_SIZE_MB, which goes to QEMU's -m as written: a number
+    /// of MiB ("4096") or a size with a suffix ("512M", "32G", "1.5G").
+    var memoryMB: Int? { Self.megabytes(string("MEMORY_SIZE_MB")) }
+
+    nonisolated static func megabytes(_ text: String?) -> Int? {
+        guard var t = text?.trimmingCharacters(in: .whitespaces).uppercased(), !t.isEmpty else { return nil }
+        if t.hasSuffix("B") && t.count > 1 && Double(t.dropLast()) == nil { t.removeLast() }   // "32GB"
+        let units: [Character: Double] = ["K": 1.0 / 1024, "M": 1, "G": 1024, "T": 1024 * 1024]
+        var factor = 1.0
+        if let u = t.last, let f = units[u] { factor = f; t.removeLast() }
+        guard let n = Double(t), n > 0 else { return nil }
+        return Int((n * factor).rounded())
+    }
+
     /// vCPUs from CPU_TOPOLOGY ("4", or "sockets=1,cores=4,threads=2").
     var vcpuCount: Int? {
         guard let t = string("CPU_TOPOLOGY"), !t.isEmpty else { return nil }
