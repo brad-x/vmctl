@@ -5,7 +5,7 @@ description: Change, build and test vmctl (the SwiftUI app for Virtualization.fr
 
 # vmctl / qemuctl development
 
-> **Machines and paths.** This names roles, not machines: **the test Mac** (Apple silicon, macOS 27, Xcode 27, reached with `ssh $TEST_MAC`) and **the Intel Mac** (macOS 15, Xcode 26.3, where Claude's shell runs). `$SRC` is where the repositories are checked out, `$BENCH` the engine test bench on the test Mac, `$GLTEST` the GL test directory (test disk images, `run*.sh`, `tools/winid`, a CGWindowList helper that prints window ids) and `$W11D_TOOLS` the Windows debugging tools. Keep your own host names, paths and addresses in your Claude memory or a `CLAUDE.local.md`, not in this repository.
+> **Machines and paths.** This names roles, not machines: **the test Mac** (Apple silicon, macOS 27, Xcode 27, reached with `ssh $TEST_MAC`) and **the Intel Mac** (macOS 26, Xcode 26.3, where Claude's shell runs). `$SRC` is where the repositories are checked out, `$BENCH` the engine test bench on the test Mac, `$GLTEST` the GL test directory (test disk images, `run*.sh`, `tools/winid`, a CGWindowList helper that prints window ids) and `$W11D_TOOLS` the Windows debugging tools. Keep your own host names, paths and addresses in your Claude memory or a `CLAUDE.local.md`, not in this repository.
 
 Repos: `$SRC/vmctl` (app in `vmctl/Sources`, CLI in `vmctl-cli`, VMCtlKit shared via symlink), `$SRC/qemuctl` (`Python/qemuctl.py`), `$SRC/macports-custom` (ports `emulators/vmctl`, `sysutils/qemuctl`, `net/vmnet-helper`, `python/py-virt-firmware`, `emulators/qemu-hvdbt`). Every change: branch + `tea pr create --repo brad/<repo>` (qemuctl's remote is http://, so tea needs `--repo`). The user merges.
 
@@ -15,7 +15,7 @@ Repos: `$SRC/vmctl` (app in `vmctl/Sources`, CLI in `vmctl-cli`, VMCtlKit shared
 - No firmware from UTM.app. No Apple ID: build unsigned, `codesign --force --sign - --entitlements vmctl/vmctl.entitlements`.
 
 ## Test qemuctl changes
-- the Intel Mac (macOS 15) or the test Mac (`ssh $TEST_MAC`, M2, macOS 27; prefix commands with `export PATH=/opt/local/bin:$PATH` over ssh).
+- the Intel Mac (macOS 26) or the test Mac (`ssh $TEST_MAC`, M2, macOS 27; prefix commands with `export PATH=/opt/local/bin:$PATH` over ssh).
 - Run the branch file directly with the Python the installed qemuctl uses (the `exec` line of `$(which qemuctl)`; MacPorts: `/opt/local/bin/python3.14`): `/opt/local/bin/python3.14 <path>/qemuctl.py -b /tmp/x <cmd>`; on the test Mac scp it to /tmp first.
 - Write multi-step tests as a bash script (zsh doesn't word-split `$VAR` commands).
 - To see the QEMU command/env without a VM: `QEMU_CUSTOM_BINARY: /tmp/x/fake` in a throwaway vm.yml (script writing each of `"$@"` on its own line, so a split argument shows); throwaway vm.yml needs UUID and VNC_PORT.
