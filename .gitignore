@@ -4,4 +4,3 @@ Release/*
 # Personal Claude Code files: your own machines, paths and permissions
 CLAUDE.local.md
 .claude/settings.local.json
-Release/
