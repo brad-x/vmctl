@@ -11,6 +11,7 @@ struct VMCtlCLI: ParsableCommand {
         commandName: "vmctl",
         abstract: "VM lifecycle manager backed by Virtualization.framework",
         subcommands: [Start.self, Stop.self, Status.self, List.self, Create.self, SetCommand.self,
+                      Attach.self, Detach.self, BootDisc.self,
                       DockerCommand.self]
     )
 }
@@ -78,7 +79,7 @@ struct Start: ParsableCommand {
     @Argument(help: "VM name")
     var name: String
 
-    @Option(help: "Attach ISO image")
+    @Option(help: "Attach this disc image for this start only (see attach for one that stays)")
     var iso: String?
 
     @Flag(help: "Enable GUI display (runs in foreground)")
@@ -537,7 +538,8 @@ struct List: ParsableCommand {
                 name: cfg.vm.name, dir: dir.path, status: status, pid: pid,
                 started_at: startedAt, cpus: cfg.vm.cpus, memory_mb: cfg.vm.memory_mb,
                 interfaces: ifaces, shared_folders: cfg.shared_folders,
-                folder: VMCtl.folder(of: dir), os: cfg.vm.os))
+                folder: VMCtl.folder(of: dir), os: cfg.vm.os,
+                cdroms: cfg.opticalDriveList, cdromBootSupported: cfg.discBootSupported))
         }
 
         if results.isEmpty { print("No VMs found in \(VMCtl.vmctlHome.path)"); return }
@@ -614,6 +616,9 @@ struct Create: ParsableCommand {
             help: "Extra disk as name:size (repeatable), e.g. data:32G")
     var extraDisk: [String] = []
 
+    @Option(help: "Optical drive: a disc image, path=<file>,boot=on to boot from it, \"empty\" for an empty drive, or \"none\" for no drives (repeatable; default: one empty drive)")
+    var cdrom: [String] = []
+
     @Flag(help: "Create a macOS guest and install macOS into it (Apple silicon)")
     var macos = false
 
@@ -645,8 +650,8 @@ struct Create: ParsableCommand {
             }
 
         if docker {
-            guard !macos, ipsw == nil, extras == nil else {
-                throw VMCtlError.configError("--docker can't be combined with --macos, --ipsw or --extra-disk")
+            guard !macos, ipsw == nil, extras == nil, cdrom.isEmpty else {
+                throw VMCtlError.configError("--docker can't be combined with --macos, --ipsw, --extra-disk or --cdrom")
             }
             let ctl = VMCtl()
             try ctl.createDocker(name: name, cpus: cpus, memory: memory, disk: disk,
@@ -662,11 +667,21 @@ struct Create: ParsableCommand {
             print("  export DOCKER_HOST=\(shellQuoted("unix://" + sock))   (or: docker context use vmctl)")
             return
         }
+        let drives = cdrom == ["none"] ? [] : try cdrom.map { try VMCtl.parseCDROM($0) }
+        guard drives.count <= VMConfig.maxOpticalDrives else {
+            throw VMCtlError.disc("a VM can have \(VMConfig.maxOpticalDrives) optical drives at most")
+        }
+        guard drives.filter({ $0.boot == true }).count < 2 else {
+            throw VMCtlError.disc("only one optical drive can be the one to boot from")
+        }
         guard !noHomeShare else { throw VMCtlError.configError("--no-home-share needs --docker") }
 
         if macos {
             guard extras == nil else {
                 throw VMCtlError.configError("--extra-disk isn't supported with --macos yet")
+            }
+            guard cdrom.isEmpty else {
+                throw VMCtlError.configError("--cdrom isn't supported with --macos: use vmctl attach afterwards")
             }
             try createMacOS(networks: nets)
             return
@@ -675,7 +690,8 @@ struct Create: ParsableCommand {
 
         let ctl = VMCtl()
         try ctl.create(name: name, cpus: cpus, memory: memory, disk: disk,
-                       networks: nets, extraDisks: extras)
+                       networks: nets, extraDisks: extras,
+                       opticalDrives: cdrom.isEmpty ? nil : drives)
         print("VM '\(name)' created in \(VMCtl.vmctlHome.appendingPathComponent(name).path)")
         print("Start with: vmctl start \(shellQuoted(name))")
     }
@@ -702,6 +718,103 @@ struct Create: ParsableCommand {
         #else
         throw VMCtlError.configError("macOS guests need a Mac with Apple silicon")
         #endif
+    }
+}
+
+// MARK: - attach, detach, boot-disc
+
+/// Run a main-actor action from a command and wait for it.
+private func runOnMain(_ action: @escaping @MainActor () async throws -> Void) throws {
+    var failure: Error?
+    var done = false
+    Task { @MainActor in
+        do { try await action() } catch { failure = error }
+        done = true
+    }
+    while !done { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    if let failure { throw failure }
+}
+
+struct Attach: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Insert a disc into an optical drive (saved; at once if the VM runs)")
+
+    @Argument(help: "VM name")
+    var name: String
+
+    @Option(help: "Disc image to insert")
+    var cdrom: String?
+
+    @Option(help: "Drive number, from 0 (default: the first empty drive, else 0)")
+    var drive: Int?
+
+    @Flag(name: .customLong("new"), help: "Add a drive for it (without --cdrom: an empty one)")
+    var newDrive = false
+
+    @Flag(inversion: .prefixedNo,
+          help: "Boot from this disc, or not (default: leave the drive's setting)")
+    var boot: Bool?
+
+    func run() throws {
+        let (name, cdrom, drive, newDrive, boot) = (self.name, self.cdrom, self.drive, self.newDrive, self.boot)
+        try runOnMain {
+            let n = try await VMCtl().insertDisc(name: name, path: cdrom, drive: drive,
+                                                 newDrive: newDrive, boot: boot)
+            let disc = cdrom.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "empty"
+            print("\(name): \(disc) in optical drive \(n)")
+        }
+    }
+}
+
+struct Detach: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Eject a disc (saved; at once if the VM runs)")
+
+    @Argument(help: "VM name")
+    var name: String
+
+    @Option(help: "Drive number, from 0 (default: the only drive with a disc)")
+    var drive: Int?
+
+    @Flag(help: "Remove the drive too (stopped VMs)")
+    var remove = false
+
+    func run() throws {
+        let (name, drive, remove) = (self.name, self.drive, self.remove)
+        try runOnMain {
+            if remove {
+                guard let drive else { throw ValidationError("--remove needs --drive") }
+                try await VMCtl().removeDrive(name: name, drive: drive)
+                print("\(name): optical drive \(drive) removed")
+            } else {
+                let n = try await VMCtl().ejectDisc(name: name, drive: drive)
+                print("\(name): optical drive \(n) is empty")
+            }
+        }
+    }
+}
+
+struct BootDisc: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "boot-disc",
+        abstract: "Choose the optical drive to boot from (saved, used from the next start on)")
+
+    @Argument(help: "VM name")
+    var name: String
+
+    @Option(help: "Drive number, from 0")
+    var drive: Int?
+
+    @Flag(name: .customLong("none"), help: "Boot from the disk as usual")
+    var noDisc = false
+
+    func run() throws {
+        guard (drive != nil) != noDisc else { throw ValidationError("Give either --drive or --none") }
+        let (name, drive) = (self.name, self.drive)
+        try runOnMain {
+            try await VMCtl().setBootDrive(name: name, drive: drive)
+            print("\(name) boots from " + (drive.map { "the disc in optical drive \($0)" } ?? "its disk"))
+        }
     }
 }
 

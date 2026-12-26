@@ -14,6 +14,7 @@ Key features:
 - **Automatic IP discovery** — reads macOS DHCP leases and ARP tables
 - **VirtioFS shared folders** — share host directories with the guest
 - **Extra disks** — attach additional sparse disk images
+- **CD/DVD drives** — saved with the VM, changeable while it runs, one of them bootable; the same for QEMU VMs
 - **Daemon monitoring** — background thread watches vfkit and cleans up on exit
 - **GUI app** — native macOS SwiftUI interface using the same VMCtlKit library
 - **QEMU VMs in the GUI** — the app also lists and runs [qemuctl](https://git.brad-x.com/brad/qemuctl) VMs (see below)
@@ -26,7 +27,7 @@ Virtualization-framework VMs, in one tree: both kinds live in `~/.vmctl` and sha
 folders (e.g. `Linux/Gentoo` under a Linux folder). A badge on each VM says what runs it:
 **VZ** (Virtualization.framework), **QEMU-HVF** (QEMU on Hypervisor.framework, the Mac's own
 architecture), **QEMU-HVDBT** (QEMU with the HybridHypervisor x86 engine) or **QEMU-TCG**
-(QEMU emulating). VMs of both kinds and folders are moved by dragging them. It can create, start, stop, reset and power them off, attach ISOs,
+(QEMU emulating). VMs of both kinds and folders are moved by dragging them. It can create, start, stop, reset and power them off, change discs,
 change their memory, CPUs, display and device settings, networks, disks, shared folders,
 Secure Boot and TPM, create and rename folders, and move VMs and folders by dragging them
 (not while a VM involved is running).
@@ -58,7 +59,7 @@ Downloaded macOS restore images move from `~/.vfkit/.ipsw` to `~/.vmctl/.ipsw` t
 
 ## Requirements
 
-- macOS 15+ for the GUI app (the CLI builds for macOS 13+)
+- macOS 15+
 - [vfkit](https://github.com/crc-org/vfkit) installed at `/opt/vfkit/bin/vfkit`
 - [vmnet-helper](https://github.com/nirs/vmnet-helper) at `/opt/vmnet-helper/bin` or `/opt/local/bin` (MacPorts: `sudo port install vmnet-helper` from macports-custom)
 - macOS 15 and earlier: passwordless sudo for `vmnet-helper` (the MacPorts port installs the rule); macOS 26 and later run it without sudo
@@ -120,9 +121,27 @@ vmctl start myvm
 # Start with GUI display
 vmctl start myvm --gui
 
-# Start with an installer ISO attached
+# Attach a disc for this start only (see CD/DVD drives for discs that stay)
 vmctl start myvm --gui --iso /path/to/installer.iso
 ```
+
+### CD/DVD drives
+
+A VM has one empty drive unless it's created with `--cdrom` (repeatable, up to four:
+a file, `path=<file>,boot=on`, `empty`, or `none`). Drives are numbered from 0, every
+change is saved, and a running VM changes at once:
+
+```bash
+vmctl attach myvm --cdrom ~/iso/debian.iso --boot   # insert; first empty drive, else 0
+vmctl attach myvm --cdrom ~/iso/tools.iso --new     # in an added drive
+vmctl detach myvm --drive 1                         # eject
+vmctl detach myvm --drive 1 --remove                # take the drive away (stopped VMs)
+vmctl boot-disc myvm --drive 0                      # or --none
+```
+
+The disc to boot from is tried before the disk at every start, until you turn that off or
+eject it. macOS guests can use discs but not boot from them. The guest sees each disc as a
+USB drive.
 
 ### Stop a VM
 
@@ -205,6 +224,10 @@ networks:
 extra_disks:
 - name: data
   path: data.img
+cdroms:
+- path: /Users/brad/iso/debian.iso
+  boot: true
+- {}                # an empty drive
 shared_folders:
 - path: /Users/brad/Projects
   tag: projects

@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "vmctl",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS("15.0")],
     products: [
         .library(name: "VMCtlKit", targets: ["VMCtlKit"]),
         .executable(name: "vmctl-cli", targets: ["vmctl-cli"]),

@@ -86,7 +86,7 @@ extension VMCtl {
             // The installer needs neither networks nor a display
             let config = try buildMacConfiguration(
                 vmCfg: cfg.vm, vmDir: vmDir, diskURL: rootImg, networkAttachments: [],
-                sharedFolders: [], extraDisks: [], iso: nil,
+                sharedFolders: [], extraDisks: [], discs: DiscSet(),
                 displayWidth: nil, displayHeight: nil)
             let machine = VZVirtualMachine(configuration: config)
             let installer = VZMacOSInstaller(virtualMachine: machine, restoringFromImageAt: ipswURL)
@@ -152,7 +152,7 @@ extension VMCtl {
         vmCfg: VMSettings, vmDir: URL, diskURL: URL,
         networkAttachments: [(fileHandle: FileHandle, mac: String)],
         sharedFolders: [SharedFolderConfig], extraDisks: [ExtraDiskConfig],
-        iso: String?, displayWidth: Int?, displayHeight: Int?
+        discs: DiscSet, displayWidth: Int?, displayHeight: Int?
     ) throws -> VZVirtualMachineConfiguration {
         let config = VZVirtualMachineConfiguration()
         config.cpuCount = vmCfg.cpus
@@ -183,11 +183,6 @@ extension VMCtl {
         var storage: [VZStorageDeviceConfiguration] = []
         let rootAttachment = try VZDiskImageStorageDeviceAttachment(url: diskURL, readOnly: false)
         storage.append(VZVirtioBlockDeviceConfiguration(attachment: rootAttachment))
-        if let iso {
-            let isoAttachment = try VZDiskImageStorageDeviceAttachment(
-                url: URL(fileURLWithPath: iso), readOnly: true)
-            storage.append(VZUSBMassStorageDeviceConfiguration(attachment: isoAttachment))
-        }
         for d in extraDisks {
             var dpath = URL(fileURLWithPath: d.path)
             if !d.path.hasPrefix("/") { dpath = vmDir.appendingPathComponent(d.path) }
@@ -195,6 +190,7 @@ extension VMCtl {
             storage.append(VZVirtioBlockDeviceConfiguration(attachment: att))
         }
         config.storageDevices = storage
+        config.usbControllers = [discs.controller]
 
         config.networkDevices = networkAttachments.map { net in
             let dev = VZVirtioNetworkDeviceConfiguration()

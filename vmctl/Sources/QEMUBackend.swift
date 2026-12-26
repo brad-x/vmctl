@@ -57,11 +57,15 @@ struct QEMUVM: Codable, Identifiable, Equatable {
     /// NICs disconnected with `qemuctl link --down` in the running QEMU;
     /// nil from a qemuctl without the link command.
     let linksDown: [Int]?
+    /// nil from a qemuctl without optical drive settings
+    let cdroms: [OpticalDrive]?
+    let cdromBootSupported: Bool?
     let config: [String: JSONValue]
 
     enum CodingKeys: String, CodingKey {
-        case name, state, pid, dir, architecture, config
+        case name, state, pid, dir, architecture, cdroms, config
         case linksDown = "links_down"
+        case cdromBootSupported = "cdrom_boot_supported"
     }
 
     /// Sidebar selection tag; prefixed so it can't collide with a
@@ -283,10 +287,23 @@ struct QEMUCtl {
     static func stop(_ name: String) async throws { try await check(["stop", "-i", name]) }
     static func hardStop(_ name: String) async throws { try await check(["hardstop", "-i", name]) }
     static func reset(_ name: String) async throws { try await check(["reset", "-i", name]) }
-    static func attach(_ name: String, iso: String) async throws {
-        try await check(["attach", "-i", name, "--cdrom", iso])
+
+    // MARK: Optical drives (saved, and changed at once in a running VM)
+
+    static func attach(_ name: String, drive: Int, disc: String) async throws {
+        try await check(["attach", "-i", name, "--drive", String(drive), "--cdrom", disc])
     }
-    static func detach(_ name: String) async throws { try await check(["detach", "-i", name]) }
+    static func detach(_ name: String, drive: Int) async throws {
+        try await check(["detach", "-i", name, "--drive", String(drive)])
+    }
+    static func addDrive(_ name: String) async throws { try await check(["attach", "-i", name, "--new"]) }
+    static func removeDrive(_ name: String, drive: Int) async throws {
+        try await check(["detach", "-i", name, "--drive", String(drive), "--remove"])
+    }
+    static func bootDisc(_ name: String, drive: Int?) async throws {
+        try await check(["boot-disc", "-i", name] + (drive.map { ["--drive", String($0)] } ?? ["--none"]))
+    }
+
     static func link(_ name: String, nic: Int, up: Bool) async throws {
         try await check(["link", "-i", name, "--nic", String(nic), up ? "--up" : "--down"])
     }
