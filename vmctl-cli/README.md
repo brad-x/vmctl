@@ -78,8 +78,8 @@ sudo cp .build/release/vmctl /usr/local/bin/vmctl
 ### Linux
 
 `./build-linux.sh` builds self-contained binaries for x86_64 and aarch64 in `Release/linux`
-(it needs docker). Virtualization.framework VMs are for macOS only, so on Linux vmctl can only
-list VMs so far; QEMU VMs are to follow.
+(it needs docker). Virtualization.framework VMs are for macOS only. QEMU VMs are being moved here
+from qemuctl: so far `vmctl qemu-command NAME` shows the command that starts one, on macOS too.
 
 ### From the GUI app
 
