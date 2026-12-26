@@ -4,11 +4,6 @@ import Virtualization
 
 // MARK: - macOS guests
 
-extension VMSettings {
-    /// A macOS guest (os: macos in vm.yaml); everything else is a Linux/EFI guest.
-    public var isMacOS: Bool { os == "macos" }
-}
-
 #if arch(arm64)
 extension VMCtl {
     /// Files of a macOS guest, next to vm.yaml. The auxiliary storage (the
