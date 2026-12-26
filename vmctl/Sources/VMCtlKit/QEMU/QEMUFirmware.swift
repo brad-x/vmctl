@@ -1,0 +1,71 @@
+import Foundation
+
+/// Finds the UEFI firmware that came with QEMU or the Linux distribution.
+struct QEMUFirmware {
+    let architecture: QEMUArchitecture
+    let host: QEMUHost
+
+    /// Where QEMU installations and distributions put firmware
+    private static let directories = [
+        "/usr/share/qemu",
+        "/usr/share/edk2-ovmf",
+        "/usr/share/OVMF",              // Debian, Ubuntu
+        "/usr/share/AAVMF",             // Debian, Ubuntu (ARM)
+        "/usr/share/edk2/ovmf",         // Fedora
+        "/usr/share/edk2/aarch64",      // Fedora (ARM)
+        "/usr/share/edk2/x64",          // Arch
+        "/usr/share/ovmf",              // openSUSE
+        "/opt/local/share/qemu",        // MacPorts
+        "/opt/homebrew/share/qemu",     // Homebrew
+        "/usr/local/share/qemu",
+    ]
+
+    /// The names of the same file differ too
+    private var codeNames: [String] {
+        architecture == .arm
+            ? ["edk2-aarch64-code.fd", "AAVMF_CODE.fd", "QEMU_EFI.fd"]
+            : ["edk2-x86_64-code.fd", "OVMF_CODE.fd", "OVMF_CODE_4M.fd"]
+    }
+
+    /// Secure Boot firmware, each with the settings file that holds
+    /// Microsoft's keys. The two must be from the same build.
+    private var secureNames: [(code: String, settings: String)] {
+        architecture == .arm
+            ? [("edk2-aarch64-secure-code.fd", "edk2-arm-secure-vars.fd"),
+               ("AAVMF_CODE.secboot.fd", "AAVMF_VARS.ms.fd")]
+            : [("edk2-x86_64-secure-code.fd", "edk2-i386-secure-vars.fd"),
+               ("OVMF_CODE_4M.secboot.fd", "OVMF_VARS_4M.ms.fd"),
+               ("OVMF_CODE.secboot.fd", "OVMF_VARS.ms.fd")]
+    }
+
+    func codeFile(secureBoot: Bool) throws -> String {
+        if secureBoot, let file = secureCodeFile() { return file }
+        // Without a matching settings file, the secure firmware alone will do
+        // for a VM that has its settings already
+        let names = secureBoot && architecture == .x86 ? secureNames.map { $0.code } : codeNames
+        guard let file = firstFile(named: names) else {
+            throw VMCtlError.configError(
+                "no UEFI firmware for \(architecture.rawValue) found: is QEMU installed?")
+        }
+        return file
+    }
+
+    private func secureCodeFile() -> String? {
+        for directory in Self.directories {
+            for (code, settings) in secureNames
+            where host.fileExists("\(directory)/\(code)") && host.fileExists("\(directory)/\(settings)") {
+                return "\(directory)/\(code)"
+            }
+        }
+        return nil
+    }
+
+    private func firstFile(named names: [String]) -> String? {
+        for directory in Self.directories {
+            for name in names where host.fileExists("\(directory)/\(name)") {
+                return "\(directory)/\(name)"
+            }
+        }
+        return nil
+    }
+}

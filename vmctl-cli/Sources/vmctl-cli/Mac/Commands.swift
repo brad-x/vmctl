@@ -9,6 +9,7 @@ import VMCtlKit
 let platformCommands: [ParsableCommand.Type] = [
     Start.self, Stop.self, Status.self, List.self, Create.self, SetCommand.self,
     Attach.self, Detach.self, BootDisc.self, DockerCommand.self,
+    ShowQEMUCommand.self,
 ]
 
 func resolveExecutablePath() -> String {

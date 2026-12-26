@@ -18,9 +18,13 @@ public struct OpticalDrive: Codable, Equatable, Identifiable {
     public let missing: Bool
     public var id: Int { drive }
 
-    public init(drive: Int, path: String?, boot: Bool, missing: Bool) {
-        self.drive = drive; self.path = path; self.boot = boot; self.missing = missing
+    public init(drive: Int, path: String?, boot: Bool) {
+        self.drive = drive; self.path = path; self.boot = boot
+        self.missing = path.map { !FileManager.default.fileExists(atPath: $0) } ?? false
     }
+
+    /// The disc's path, unless the drive is empty or the file is gone
+    var disc: String? { missing ? nil : path }
 }
 
 extension VMConfig {
@@ -33,8 +37,7 @@ extension VMConfig {
 
     public var opticalDriveList: [OpticalDrive] {
         opticalDrives.enumerated().map { n, d in
-            OpticalDrive(drive: n, path: d.path, boot: d.boot == true,
-                         missing: d.path.map { !FileManager.default.fileExists(atPath: $0) } ?? false)
+            OpticalDrive(drive: n, path: d.path, boot: d.boot == true)
         }
     }
 
@@ -44,7 +47,7 @@ extension VMConfig {
     /// The drive to boot from: it must hold a disc that exists.
     var bootDrive: Int? {
         guard discBootSupported else { return nil }
-        return opticalDriveList.first { $0.boot && $0.path != nil && !$0.missing }?.drive
+        return opticalDriveList.first { $0.boot && $0.disc != nil }?.drive
     }
 }
 
