@@ -22,34 +22,6 @@ import Virtualization
 // - dockerd's socket is reached over vsock port 2375; the process running
 //   the VM relays <vm dir>/docker.sock to it.
 
-/// The docker: section of a Docker host's vm.yaml.
-public struct DockerSettings: Codable {
-    /// Alpine release of the boot files in use ("3.25.0")
-    public var alpine: String
-    /// Its branch, which the guest's repositories follow ("v3.25")
-    public var branch: String
-    /// Mount the user's home folder at the same path in the guest
-    public var share_home: Bool
-    /// Minutes without docker connections or running containers after
-    /// which a VM started on demand shuts down (0: never; unset: 15)
-    public var idle_minutes: Int?
-
-    public init(alpine: String, branch: String, share_home: Bool, idle_minutes: Int? = nil) {
-        self.alpine = alpine; self.branch = branch; self.share_home = share_home
-        self.idle_minutes = idle_minutes
-    }
-
-    public static let defaultIdleMinutes = 15
-
-    /// The idle shutdown time in effect, in minutes (0: never).
-    public var idleMinutes: Int { max(0, idle_minutes ?? Self.defaultIdleMinutes) }
-}
-
-extension VMSettings {
-    /// A Docker host (os: docker in vm.yaml).
-    public var isDocker: Bool { os == "docker" }
-}
-
 extension VMCtl {
     /// The vsock port dockerd's socket is relayed on in the guest.
     public static let dockerVsockPort: UInt32 = 2375
@@ -353,11 +325,6 @@ extension VMCtl {
         }
     }
 
-    /// Whether a VM's process is alive (this one's or another's).
-    public func isRunning(dir: URL) -> Bool {
-        guard let state = loadState(vmPaths(dir).state) else { return false }
-        return Self.pidAlive(state.host_pid)
-    }
 
     /// The size of a Docker host's data disk (/var/lib/docker), in bytes.
     public func dockerDataSize(name: String) throws -> UInt64 {

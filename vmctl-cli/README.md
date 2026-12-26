@@ -75,6 +75,12 @@ swift build -c release
 sudo cp .build/release/vmctl /usr/local/bin/vmctl
 ```
 
+### Linux
+
+`./build-linux.sh` builds self-contained binaries for x86_64 and aarch64 in `Release/linux`
+(it needs docker). Virtualization.framework VMs are for macOS only, so on Linux vmctl can only
+list VMs so far; QEMU VMs are to follow.
+
 ### From the GUI app
 
 If you installed the vmctl GUI app, the CLI is bundled inside:
