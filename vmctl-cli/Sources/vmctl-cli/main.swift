@@ -39,3 +39,16 @@ func shellQuoted(_ s: String) -> String {
 func pidAlive(_ pid: Int) -> Bool {
     kill(pid_t(pid), 0) == 0
 }
+
+/// The full path of this program, to start it again in the background
+func resolveExecutablePath() -> String {
+    #if os(macOS)
+    var buffer = [CChar](repeating: 0, count: 4096)
+    var size = UInt32(buffer.count)
+    guard _NSGetExecutablePath(&buffer, &size) == 0 else { return CommandLine.arguments[0] }
+    return FileManager.default.string(withFileSystemRepresentation: buffer, length: strlen(buffer))
+    #else
+    let link = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe")
+    return link ?? CommandLine.arguments[0]
+    #endif
+}

@@ -32,7 +32,7 @@ nonisolated struct HostUsage: Equatable, Sendable {
 
 /// What a running VM is, for sampling.
 nonisolated struct VMProbe: Sendable {
-    /// VMEntry.name or QEMUVM.id
+    /// VMEntry.name or QEMUVMInfo.id
     let id: String
     /// QEMU: the QEMU process. VZ: nil (found from the disk image)
     let pid: Int?
@@ -213,7 +213,7 @@ extension VMEntry {
     }
 }
 
-extension QEMUVM {
+extension QEMUVMInfo {
     var usageProbe: VMProbe? {
         guard isRunning, let pid else { return nil }
         return VMProbe(id: id, pid: pid, disk: nil, hostPID: nil)

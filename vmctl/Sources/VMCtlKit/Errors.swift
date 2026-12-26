@@ -14,6 +14,7 @@ public enum VMCtlError: LocalizedError {
     case socketError(String)
     case socketTimeout(String)
     case disc(String)
+    case qemuFailed(String, String)
 
     public var errorDescription: String? {
         switch self {
@@ -28,6 +29,7 @@ public enum VMCtlError: LocalizedError {
         case .socketError(let s): return "Socket error: \(s)"
         case .socketTimeout(let p): return "Timeout waiting for socket \(p)"
         case .disc(let s): return s
+        case .qemuFailed(let n, let d): return "VM '\(n)': \(d)"
         }
     }
 }

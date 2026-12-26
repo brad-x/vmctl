@@ -9,13 +9,13 @@ protocol FolderedVM: Identifiable {
     var isRunning: Bool { get }
 }
 
-extension QEMUVM: FolderedVM { var sortName: String { leafName } }
+extension QEMUVMInfo: FolderedVM { var sortName: String { leafName } }
 extension VMEntry: FolderedVM { var sortName: String { name } }
 
 /// A sidebar VM of either kind.
 enum SidebarVM: FolderedVM {
     case vz(VMEntry)
-    case qemu(QEMUVM)
+    case qemu(QEMUVMInfo)
 
     /// Prefixed: the two kinds may share a name.
     var id: String {
@@ -51,7 +51,7 @@ enum Hypervisor {
     /// qemuctl asks for `-accel hvf -accel tcg`, and QEMU takes HVF only
     /// for the Mac's own architecture; the hvdbt engine runs x86 on Apple
     /// silicon when HVDBT_ENGINE is on.
-    init(_ vm: QEMUVM) {
+    init(_ vm: QEMUVMInfo) {
         if vm.architecture == Host.architecture || (!Host.isAppleSilicon && vm.architecture == "i386") {
             self = .hvf
         } else if vm.hvdbtApplies && vm.bool("HVDBT_ENGINE") {

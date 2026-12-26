@@ -16,6 +16,7 @@ public protocol QEMUHost {
     func deviceFile(forDisk path: String) -> String
     /// macOS: the program that connects a VM to a network without root
     var vmnetHelper: String? { get }
+    var vmnetHelperNeedsRoot: Bool { get }
     /// Linux: the bridge that VMs on this subnet share, set up if needed; nil
     /// without qemu-netctl, which does that
     func bridge(forSubnet subnet: String) -> String?
@@ -75,6 +76,11 @@ public struct ThisComputer: QEMUHost {
         ]
         return places.first { FileManager.default.isExecutableFile(atPath: $0) }
             ?? findProgram("vmnet-helper")
+    }
+
+    /// From macOS 26 on it runs as the user.
+    public var vmnetHelperNeedsRoot: Bool {
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26
     }
 
     public func bridge(forSubnet subnet: String) -> String? {

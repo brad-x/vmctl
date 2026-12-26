@@ -16,12 +16,14 @@ public class VMCtl {
         return URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".vmctl")
     }
 
-    /// The VM directories and folders under `vmctlHome`, in name order.
+    /// The directories of the VMs (Virtualization's and QEMU's) and the
+    /// folders under `vmctlHome`, in name order.
     /// Folders are paths relative to it ("Linux/Old"). The walk doesn't enter
-    /// VM directories (ours or qemuctl's), hidden directories or symlinks.
-    public static func scan() -> (vms: [URL], folders: [String]) {
+    /// VM directories, hidden directories or symlinks.
+    public static func scan() -> (vms: [URL], qemuVMs: [URL], folders: [String]) {
         let fm = FileManager.default
         var vms: [URL] = []
+        var qemuVMs: [URL] = []
         var folders: [String] = []
         func walk(_ dir: URL, _ rel: String) {
             guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
@@ -34,16 +36,18 @@ public class VMCtl {
                     continue
                 }
                 let isLink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
-                let isQEMU = fm.fileExists(atPath: url.appendingPathComponent("vm.yml").path)
-                    || fm.fileExists(atPath: url.appendingPathComponent(name + ".yml").path)
-                guard !isLink, !isQEMU else { continue }
+                guard !isLink else { continue }
+                if qemuConfigFile(in: url) != nil {
+                    qemuVMs.append(url)
+                    continue
+                }
                 let path = rel.isEmpty ? name : rel + "/" + name
                 folders.append(path)
                 walk(url, path)
             }
         }
         walk(vmctlHome, "")
-        return (vms, folders)
+        return (vms, qemuVMs, folders)
     }
 
     /// The folder a VM directory is in ("Linux"), nil at the top level.
