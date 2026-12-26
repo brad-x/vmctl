@@ -29,6 +29,8 @@ public struct VMConfig: Codable {
     public var shared_folders: [SharedFolderConfig]?
     /// Docker hosts only (os: docker)
     public var docker: DockerSettings?
+    /// Optical drives; see opticalDrives
+    public var cdroms: [OpticalDriveConfig]?
 
     public init(vm: VMSettings, networks: [NetworkConfig], extra_disks: [ExtraDiskConfig]? = nil,
                 shared_folders: [SharedFolderConfig]? = nil, docker: DockerSettings? = nil) {
@@ -88,6 +90,8 @@ public struct VMState: Codable {
     public var vm_name: String
     public var started_at: String
     public var networks: [VMNetState]
+    /// The process that runs the VM takes DISC commands on its control socket
+    public var live_discs: Bool?
 }
 
 public struct VMNetState: Codable {
@@ -114,6 +118,9 @@ public struct VMEntry: Codable, Identifiable {
     public let folder: String?
     /// vm.yaml's os: "macos", "docker", nil for Linux/EFI guests
     public let os: String?
+    public let cdroms: [OpticalDrive]
+    /// Whether it can boot from a disc
+    public let cdrom_boot_supported: Bool
 
     public var isDocker: Bool { os == "docker" }
 
@@ -140,11 +147,13 @@ public struct VMEntry: Codable, Identifiable {
     public init(name: String, dir: String, status: String, pid: Int?,
                 started_at: String?, cpus: Int?, memory_mb: Int?,
                 interfaces: [String: InterfaceInfo], shared_folders: [SharedFolderConfig]?,
-                folder: String? = nil, os: String? = nil) {
+                folder: String? = nil, os: String? = nil,
+                cdroms: [OpticalDrive] = [], cdromBootSupported: Bool = false) {
         self.name = name; self.dir = dir; self.status = status; self.pid = pid
         self.started_at = started_at; self.cpus = cpus; self.memory_mb = memory_mb
         self.interfaces = interfaces; self.shared_folders = shared_folders
         self.folder = folder; self.os = os
+        self.cdroms = cdroms; self.cdrom_boot_supported = cdromBootSupported
     }
 }
 
@@ -179,6 +188,9 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
         public let helperProcess: Process
         public let clientSocketPath: String
     }
+
+    /// The discs in the running VM, by drive number (-1: `start --iso`)
+    var discs: [Int: any VZUSBDevice] = [:]
 
     /// A Docker host's docker.sock relay
     public var dockerRelay: DockerRelay?
@@ -217,8 +229,8 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
 
     /// Creates a Unix stream socket at `<vm_dir>/vm.ctl` and begins
     /// accepting connections.  External processes connect here and send
-    /// `STOP\n` or `FORCE\n` to request shutdown.  The listener replies
-    /// with `DONE\n` once the VM has stopped (or been force-killed).
+    /// `STOP\n` or `FORCE\n` to request shutdown, or `DISC\n` to change a
+    /// disc.  The listener replies with `DONE\n` once that is done.
     public func startControlListener() {
         let path = controlSocketPath
         try? FileManager.default.removeItem(atPath: path)
@@ -282,18 +294,36 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     ///   Client sends: `STOP\n` (ACPI) or `FORCE\n` (immediate poweroff)
     ///   Server sends: `DONE\n` once the VM has stopped
     ///                 `ERROR:<message>\n` on failure
+    ///   Client sends: `DISC <drive> <path>\n` to insert a disc, without a
+    ///                 path to eject it
+    ///   Server sends: `DONE\n` or `ERROR:<message>\n`
     private func handleControlConnection(_ clientFD: Int32) {
-        var buf = [UInt8](repeating: 0, count: 256)
+        var buf = [UInt8](repeating: 0, count: 4096)
         let n = read(clientFD, &buf, buf.count)
         guard n > 0 else { close(clientFD); return }
 
-        let cmd = String(bytes: buf[0..<n], encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased() ?? ""
+        let line = String(decoding: buf[0..<n], as: UTF8.self)
+            .trimmingCharacters(in: .newlines)
+        log("Control command received: \(line)")
 
-        log("Control command received: \(cmd)")
+        if line.hasPrefix("DISC ") {
+            let parts = line.dropFirst("DISC ".count).split(separator: " ", maxSplits: 1)
+            Task { @MainActor [weak self] in
+                do {
+                    guard let self, !self.didCleanup, let drive = parts.first.flatMap({ Int($0) }) else {
+                        throw VMCtlError.disc("the VM is stopping")
+                    }
+                    try await self.changeDisc(drive: drive, path: parts.count > 1 ? String(parts[1]) : nil)
+                    Self.socketWrite(clientFD, "DONE\n")
+                } catch {
+                    Self.socketWrite(clientFD, "ERROR:\(error.localizedDescription)\n")
+                }
+                close(clientFD)
+            }
+            return
+        }
 
-        let force = (cmd == "FORCE")
+        let force = (line.trimmingCharacters(in: .whitespaces).uppercased() == "FORCE")
 
         Task { @MainActor [weak self] in
             guard let self, !self.didCleanup else {
@@ -446,6 +476,7 @@ public enum VMCtlError: LocalizedError {
     case configError(String)
     case socketError(String)
     case socketTimeout(String)
+    case disc(String)
 
     public var errorDescription: String? {
         switch self {
@@ -459,6 +490,7 @@ public enum VMCtlError: LocalizedError {
         case .configError(let s): return "Config error: \(s)"
         case .socketError(let s): return "Socket error: \(s)"
         case .socketTimeout(let p): return "Timeout waiting for socket \(p)"
+        case .disc(let s): return s
         }
     }
 }
@@ -876,7 +908,8 @@ public class VMCtl {
         let state = VMState(
             host_pid: hostPID, vm_name: vmName,
             started_at: ISO8601DateFormatter().string(from: Date()),
-            networks: networks.map { VMNetState(name: $0.name, socket: $0.socket, mac: $0.mac, vmnet_pid: $0.pid) }
+            networks: networks.map { VMNetState(name: $0.name, socket: $0.socket, mac: $0.mac, vmnet_pid: $0.pid) },
+            live_discs: true
         )
         if let data = try? JSONEncoder().encode(state) {
             var json = String(data: data, encoding: .utf8) ?? "{}"
@@ -1003,11 +1036,17 @@ public class VMCtl {
     /// - Returns: `true` if the VM confirmed it has stopped.
     public static func sendStopRequest(vmDir: URL, force: Bool = false,
                                        timeout: TimeInterval = 195) -> Bool {
+        controlRequest(vmDir: vmDir, force ? "FORCE\n" : "STOP\n", timeout: timeout) == "DONE"
+    }
+
+    /// Send a command to the control socket and wait for its reply; nil
+    /// without one.
+    static func controlRequest(vmDir: URL, _ command: String, timeout: TimeInterval) -> String? {
         let ctlPath = vmDir.appendingPathComponent("vm.ctl").path
-        guard FileManager.default.fileExists(atPath: ctlPath) else { return false }
+        guard FileManager.default.fileExists(atPath: ctlPath) else { return nil }
 
         let sock = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard sock >= 0 else { return false }
+        guard sock >= 0 else { return nil }
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
@@ -1020,12 +1059,11 @@ public class VMCtl {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { $0 }
         }), socklen_t(MemoryLayout<sockaddr_un>.size)) == 0 else {
             close(sock)
-            return false
+            return nil
         }
 
         // Send command
-        let cmd = force ? "FORCE\n" : "STOP\n"
-        _ = cmd.withCString { write(sock, $0, strlen($0)) }
+        _ = command.withCString { write(sock, $0, strlen($0)) }
 
         // Wait for the host to reply with DONE (or ERROR)
         var pfd = pollfd(fd: sock, events: Int16(POLLIN), revents: 0)
@@ -1034,15 +1072,14 @@ public class VMCtl {
         let result = poll(&pfd, 1, timeoutMs)
         defer { close(sock) }
 
-        guard result > 0 else { return false }
+        guard result > 0 else { return nil }
 
-        var buf = [UInt8](repeating: 0, count: 256)
+        var buf = [UInt8](repeating: 0, count: 4096)
         let n = read(sock, &buf, buf.count)
-        guard n > 0 else { return false }
+        guard n > 0 else { return nil }
 
-        let response = String(bytes: buf[0..<n], encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return response == "DONE"
+        return String(decoding: buf[0..<n], as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Fire-and-forget variant: sends the stop command but does not wait
@@ -1085,7 +1122,8 @@ public class VMCtl {
         networkAttachments: [(fileHandle: FileHandle, mac: String)],
         sharedFolders: [SharedFolderConfig],
         extraDisks: [ExtraDiskConfig], vmDir: URL,
-        iso: String?, gui: Bool, displayWidth: Int?, displayHeight: Int?,
+        discs: DiscSet, bootFromDisc: Bool,
+        gui: Bool, displayWidth: Int?, displayHeight: Int?,
         logFH: FileHandle
     ) throws -> VZVirtualMachineConfiguration {
         let config = VZVirtualMachineConfiguration()
@@ -1099,6 +1137,11 @@ public class VMCtl {
         } else {
             bootLoader.variableStore = try VZEFIVariableStore(creatingVariableStoreAt: efiURL)
         }
+        do {
+            try EFIBootOrder.update(efiURL, discFirst: bootFromDisc)
+        } catch where !bootFromDisc {
+            // Nothing asked for: the VM boots as its firmware has it
+        }
         config.bootLoader = bootLoader
         config.platform = VZGenericPlatformConfiguration()
 
@@ -1110,12 +1153,6 @@ public class VMCtl {
         let rootAttachment = try VZDiskImageStorageDeviceAttachment(url: diskURL, readOnly: false)
         storage.append(VZVirtioBlockDeviceConfiguration(attachment: rootAttachment))
 
-        if let isoPath = iso {
-            let isoAttachment = try VZDiskImageStorageDeviceAttachment(
-                url: URL(fileURLWithPath: isoPath), readOnly: true)
-            storage.append(VZUSBMassStorageDeviceConfiguration(attachment: isoAttachment))
-        }
-
         for d in extraDisks {
             var dpath = URL(fileURLWithPath: d.path)
             if !d.path.hasPrefix("/") { dpath = vmDir.appendingPathComponent(d.path) }
@@ -1123,6 +1160,7 @@ public class VMCtl {
             storage.append(VZVirtioBlockDeviceConfiguration(attachment: att))
         }
         config.storageDevices = storage
+        config.usbControllers = [discs.controller]
 
         // Network (vmnet-helper via unix datagram sockets)
         config.networkDevices = networkAttachments.map { net in
@@ -1264,7 +1302,8 @@ public class VMCtl {
                 name: cfg.vm.name, dir: dir.path, status: status, pid: pid,
                 started_at: startedAt, cpus: cfg.vm.cpus, memory_mb: cfg.vm.memory_mb,
                 interfaces: ifaces, shared_folders: cfg.shared_folders,
-                folder: Self.folder(of: dir), os: cfg.vm.os
+                folder: Self.folder(of: dir), os: cfg.vm.os,
+                cdroms: cfg.opticalDriveList, cdromBootSupported: cfg.discBootSupported
             ))
         }
         return results
@@ -1426,6 +1465,16 @@ public class VMCtl {
 
         // Build Virtualization.framework configuration
         let vzConfig: VZVirtualMachineConfiguration
+        var discs = DiscSet()
+        if !vmCfg.isDocker {
+            do {
+                discs = try DiscSet(cfg, iso: iso, log: log)
+            } catch {
+                for net in networkInfos where net.process.isRunning { net.process.terminate() }
+                try? FileManager.default.removeItem(atPath: tmpDir)
+                throw error
+            }
+        }
         if vmCfg.isDocker {
             do {
                 guard let docker = cfg.docker else {
@@ -1451,7 +1500,7 @@ public class VMCtl {
                 networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
                 sharedFolders: cfg.shared_folders ?? [],
                 extraDisks: cfg.extra_disks ?? [],
-                iso: iso, displayWidth: displayWidth, displayHeight: displayHeight)
+                discs: discs, displayWidth: displayWidth, displayHeight: displayHeight)
             #else
             for net in networkInfos where net.process.isRunning { net.process.terminate() }
             throw VMCtlError.configError("macOS guests need a Mac with Apple silicon")
@@ -1462,7 +1511,8 @@ public class VMCtl {
                 networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
                 sharedFolders: cfg.shared_folders ?? [],
                 extraDisks: cfg.extra_disks ?? [], vmDir: dir,
-                iso: iso, gui: gui, displayWidth: displayWidth, displayHeight: displayHeight,
+                discs: discs, bootFromDisc: cfg.bootDrive != nil,
+                gui: gui, displayWidth: displayWidth, displayHeight: displayHeight,
                 logFH: logFH
             )
         }
@@ -1484,6 +1534,7 @@ public class VMCtl {
             statePath: paths.state, logHandle: logFH, tmpDir: tmpDir
         )
         Self.runningVMs[vmCfg.name] = running
+        running.adoptDiscs(discs)
 
         // A Docker host's socket exists before `vmctl start` returns, so
         // docker commands run right after it wait for dockerd
@@ -1571,7 +1622,7 @@ public class VMCtl {
     public func create(
         name: String, cpus: Int = 4, memory: String = "4G", disk: String = "64G",
         networks: [NetworkConfig]? = nil, extraDisks: [(name: String, size: String)]? = nil,
-        folder: String = ""
+        folder: String = "", opticalDrives: [OpticalDriveConfig]? = nil
     ) throws {
         try checkNewName(name)
         if !folder.isEmpty && !Self.scan().folders.contains(folder) {
@@ -1605,6 +1656,7 @@ public class VMCtl {
                            disk: "vfkit.img", efi_store: "efi-variable-store"),
             networks: nets
         )
+        cfg.cdroms = opticalDrives
 
         if let extras = extraDisks {
             var diskConfigs: [ExtraDiskConfig] = []

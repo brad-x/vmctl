@@ -41,7 +41,7 @@ class VMManager: ObservableObject {
         }
     }
 
-    func start(_ name: String, iso: String? = nil, gui: Bool = false,
+    func start(_ name: String, gui: Bool = false,
                displayWidth: Int? = nil, displayHeight: Int? = nil) async {
         actionInProgress = name
         lastError = nil
@@ -51,7 +51,7 @@ class VMManager: ObservableObject {
                 // Through its LaunchAgent when it has one
                 try await vmctl.startDocker(name: name)
             } else {
-                try await vmctl.start(name: name, iso: iso, gui: gui,
+                try await vmctl.start(name: name, gui: gui,
                                       displayWidth: displayWidth, displayHeight: displayHeight)
             }
             // Close display window when VM stops
@@ -70,6 +70,17 @@ class VMManager: ObservableObject {
         } catch {
             lastError = "Start failed: \(error.localizedDescription)"
         }
+    }
+
+    /// Run one change to a VM, showing progress and errors.
+    func perform(_ name: String, _ action: @escaping () async throws -> Void) async {
+        actionInProgress = name
+        lastError = nil
+        defer { actionInProgress = nil }
+        var failure: String?
+        do { try await action() } catch { failure = error.localizedDescription }
+        await refresh()
+        if let failure { lastError = failure }
     }
 
     func stop(_ name: String) async {
@@ -333,7 +344,6 @@ struct SidebarView: View {
 struct DetailView: View {
     let vm: VMEntry
     @ObservedObject var manager: VMManager
-    @State private var isoPath = ""
     @State private var enableGUI = true
     @State private var customResolution = false
     @State private var resWidth = "2560"
@@ -426,7 +436,10 @@ struct DetailView: View {
                         VMUsageSection(id: vm.name, isRunning: true,
                                        vcpus: vm.cpus, memoryMB: vm.memory_mb)
                     }
-                    if !vm.isDocker { actionsSection }
+                    if !vm.isDocker {
+                        actionsSection
+                        opticalSection
+                    }
                 } right: {
                     if vm.isDocker {
                         DockerSettingsSection(vm: vm, manager: manager)
@@ -473,7 +486,6 @@ struct DetailView: View {
                         let w = customResolution ? Int(resWidth) : nil
                         let h = customResolution ? Int(resHeight) : nil
                         await manager.start(vm.name,
-                            iso: isoPath.isEmpty || vm.isDocker ? nil : isoPath,
                             gui: enableGUI && !vm.isDocker,
                             displayWidth: w, displayHeight: h)
                     }
@@ -567,6 +579,22 @@ struct DetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
         }
+    }
+
+    // MARK: - Optical Drives
+
+    private var opticalSection: some View {
+        let name = vm.name
+        return OpticalDrivesSection(
+            drives: vm.cdroms, bootSupported: vm.cdrom_boot_supported,
+            isRunning: vm.isRunning, isBusy: isBusy,
+            actions: OpticalDriveActions(
+                insert: { try await VMCtl().insertDisc(name: name, path: $1, drive: $0) },
+                eject: { try await VMCtl().ejectDisc(name: name, drive: $0) },
+                add: { try await VMCtl().insertDisc(name: name, path: nil, newDrive: true) },
+                remove: { try await VMCtl().removeDrive(name: name, drive: $0) },
+                boot: { try await VMCtl().setBootDrive(name: name, drive: $0) }),
+            perform: { action in Task { await manager.perform(name, action) } })
     }
 
     // MARK: - Shared Folders
@@ -854,27 +882,6 @@ struct DetailView: View {
                             .toggleStyle(.checkbox)
                         Spacer()
                         refreshBtn
-                    }
-
-                    // On its own line: the column is half the window
-                    HStack(spacing: 8) {
-                        TextField("ISO path…", text: $isoPath)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                            .frame(maxWidth: .infinity)
-
-                        Button("Browse…") {
-                            let p = NSOpenPanel()
-                            p.allowedContentTypes = [
-                                UTType(filenameExtension: "iso")!,
-                                UTType(filenameExtension: "img")!,
-                            ]
-                            p.canChooseFiles = true
-                            p.canChooseDirectories = false
-                            if p.runModal() == .OK, let url = p.url {
-                                isoPath = url.path
-                            }
-                        }
                     }
 
                     if enableGUI {

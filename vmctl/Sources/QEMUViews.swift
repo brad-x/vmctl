@@ -73,7 +73,6 @@ struct QEMUDetailView: View {
     @ObservedObject var qemu: QEMUManager
 
     @State private var enableGUI = true
-    @State private var isoPath = ""
     @State private var editMemory = ""
     @State private var editCPUType = ""
     @State private var editingCustomCPU = false
@@ -242,7 +241,7 @@ struct QEMUDetailView: View {
                     }
                     instanceSection
                     bootSection
-                    if vm.isRunning { launchSection }
+                    opticalSection
                 } right: {
                     displaySection
                     networkSection
@@ -567,38 +566,32 @@ struct QEMUDetailView: View {
         }
     }
 
-    // MARK: Launch options
+    // MARK: Optical drives
 
-    private var launchSection: some View {
-        GroupBox("CD-ROM") {
-            HStack(spacing: 8) {
-                if vm.isRunning {
-                    TextField("ISO path…", text: $isoPath)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
-                        .frame(minWidth: 60, maxWidth: 300)
-                    Button("Browse…") { browseISO() }
-                    Button("Attach") {
-                        Task { await qemu.perform(vm.name, settle: 0) { try await QEMUCtl.attach(vm.name, iso: isoPath) } }
-                    }
-                    .disabled(isoPath.isEmpty || isBusy)
-                    Button("Eject") {
-                        Task { await qemu.perform(vm.name, settle: 0) { try await QEMUCtl.detach(vm.name) } }
-                    }
-                    .disabled(isBusy)
-                }
-                Spacer()
+    @ViewBuilder private var opticalSection: some View {
+        if let drives = vm.cdroms {
+            let name = vm.name
+            OpticalDrivesSection(
+                drives: drives, bootSupported: vm.cdromBootSupported ?? false,
+                isRunning: vm.isRunning, isBusy: isBusy,
+                actions: OpticalDriveActions(
+                    insert: { try await QEMUCtl.attach(name, drive: $0, disc: $1) },
+                    eject: { try await QEMUCtl.detach(name, drive: $0) },
+                    add: { try await QEMUCtl.addDrive(name) },
+                    remove: { try await QEMUCtl.removeDrive(name, drive: $0) },
+                    boot: { try await QEMUCtl.bootDisc(name, drive: $0) }),
+                perform: { action in
+                    Task { await qemu.perform(name, settle: 0, action) }
+                })
+        } else {
+            GroupBox("CD/DVD Drives") {
+                Text("Update qemuctl to manage optical drives here")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
             }
-            .padding(8)
         }
-    }
-
-    private func browseISO() {
-        let p = NSOpenPanel()
-        p.allowedContentTypes = ["iso", "img", "dmg", "cdr", "toast"]
-            .compactMap { UTType(filenameExtension: $0) }
-        p.canChooseDirectories = false
-        if p.runModal() == .OK, let url = p.url { isoPath = url.path }
     }
 
     // MARK: Preview
