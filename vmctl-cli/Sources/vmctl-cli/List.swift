@@ -136,11 +136,12 @@ struct List: ParsableCommand {
         }
         var interfaces: [String: VMEntry.InterfaceInfo] = [:]
         for (number, network) in (vm.config.networks ?? []).enumerated() where network.mode != "none" {
+            let mac = vm.macAddress(of: network)
             var ip: String?
             #if os(macOS)
-            if pid != nil { ip = VMCtl.lookupIP(forMAC: network.mac) }
+            if pid != nil { ip = VMCtl.lookupIP(forMAC: mac) }
             #endif
-            interfaces["net\(number)"] = VMEntry.InterfaceInfo(mac: network.mac, ip: ip)
+            interfaces["net\(number)"] = VMEntry.InterfaceInfo(mac: mac, ip: ip)
         }
         // A plain number is in MB, as QEMU has it
         let memory = vm.config.memorySize.flatMap { try? VMCtl.parseSizeMiB($0) }

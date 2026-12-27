@@ -27,6 +27,7 @@ extension VMCtl {
         }
         settings.disks = settings.disks ?? []
         settings.networks = settings.networks ?? []
+        try architecture.checkNumber(of: settings.networks ?? [])
 
         let isNew = !FileManager.default.fileExists(atPath: directory.path)
         do {
@@ -62,6 +63,8 @@ extension QEMUVM {
                        host: QEMUHost = ThisComputer(), report: @escaping (String) -> Void) throws {
         try checkStopped(unless: evenIfRunning, to: "change it")
         try settings.check()
+        let architecture = try settings.architecture ?? config.architecture()
+        try architecture.checkNumber(of: settings.networks ?? config.networks ?? [])
 
         let files = QEMUVMFiles(directory: directory, host: host, report: report)
         if let disks = settings.disks {
@@ -72,7 +75,6 @@ extension QEMUVM {
             }
         }
 
-        let architecture = try settings.architecture ?? config.architecture()
         let hasUEFI = (settings.firmwareType ?? config.firmwareType ?? "efi") == "efi"
         let secureBoot = settings.secureBoot ?? config.secureBoot ?? false
         if let file = settings.firmwareSettingsFile {

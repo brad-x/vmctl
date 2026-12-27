@@ -161,6 +161,18 @@ final class QEMUCommandTests: XCTestCase {
         XCTAssertEqual(command.warnings.count, 1)
     }
 
+    /// Its network chip is on the board, and always has Apple's MAC addresses.
+    func testNetworkOfAQuadra() throws {
+        let quadra = try command("ARCHITECTURE: m68k\n" + sharedNetwork)
+        XCTAssertEqual(values("-net", in: quadra),
+                       ["nic,netdev=net0,model=dp83932,macaddr=08:00:07:00:00:01"])
+        XCTAssertTrue(values("-netdev", in: quadra)[0].hasPrefix("dgram,id=net0"))
+        XCTAssertFalse(values("-device", in: quadra).contains { $0.contains("net0") })
+
+        let secondNetwork = "\n- {MODE: bridged, BRIDGE: en0, MAC: 52:54:00:00:00:02}"
+        XCTAssertThrowsError(try command("ARCHITECTURE: m68k\n" + sharedNetwork + secondNetwork))
+    }
+
     func testSharedNetworkOnLinux() throws {
         var computer = FakeComputer(isMac: false, processor: "x86_64")
         XCTAssertEqual(values("-netdev", in: try command(sharedNetwork, on: computer)),

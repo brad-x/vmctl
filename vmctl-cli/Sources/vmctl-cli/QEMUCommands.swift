@@ -182,6 +182,6 @@ func showStatus(of vm: QEMUVM) {
     print("Kind:    QEMU, \(vm.config.architectureName ?? "x86_64")")
     for (number, network) in (vm.config.networks ?? []).enumerated() {
         let cable = vm.disconnectedNetworks.contains(number) ? ", disconnected" : ""
-        print("  net\(number): \(network.mode) \(network.subnet ?? network.bridge ?? ""), MAC \(network.mac)\(cable)")
+        print("  net\(number): \(network.mode) \(network.subnet ?? network.bridge ?? ""), MAC \(vm.macAddress(of: network))\(cable)")
     }
 }

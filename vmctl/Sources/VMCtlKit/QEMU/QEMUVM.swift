@@ -19,6 +19,11 @@ public struct QEMUVM {
         directory.appendingPathComponent(file).path
     }
 
+    /// The MAC address that the guest has on a network
+    public func macAddress(of network: QEMUNetwork) -> String {
+        (try? config.architecture())?.macAddressInGuest(for: network.mac) ?? network.mac
+    }
+
     // MARK: State
 
     public var state: State {

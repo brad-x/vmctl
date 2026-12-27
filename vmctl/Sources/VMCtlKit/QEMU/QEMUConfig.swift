@@ -157,6 +157,24 @@ public enum QEMUArchitecture: String, CaseIterable {
         case .powerPC, .m68k: return 1
         }
     }
+
+    /// The most networks it can be on: a Quadra only has the network chip on
+    /// its board. nil if there's no limit to think of
+    var maximumNetworks: Int? { self == .m68k ? 1 : nil }
+
+    func checkNumber(of networks: [QEMUNetwork]) throws {
+        if let maximum = maximumNetworks, networks.filter({ $0.mode != "none" }).count > maximum {
+            throw VMCtlError.invalidNetworkSpec("this kind of Mac can only have one network")
+        }
+    }
+
+    /// The MAC address that a guest has when this one is in its settings. The
+    /// Quadra's network chip always has Apple's first three numbers.
+    public func macAddressInGuest(for mac: String) -> String {
+        let numbers = mac.split(separator: ":")
+        guard self == .m68k, numbers.count == 6 else { return mac }
+        return "08:00:07:" + numbers.suffix(3).joined(separator: ":")
+    }
 }
 
 // MARK: - Values to use

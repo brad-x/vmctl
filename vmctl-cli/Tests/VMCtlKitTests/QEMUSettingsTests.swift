@@ -200,6 +200,10 @@ final class QEMUSettingsTests: XCTestCase {
         check("same tags") { $0.shares = try QEMUShare.list(from: ["tag=a,path=/tmp", "tag=a,path=/usr"]) }
         check("9p has no users") { $0.shares = try QEMUShare.list(from: ["tag=a,path=/tmp,guest_uid=1"]) }
         check("same disks") { $0.disks = [QEMUDisk(name: "a", size: "1G"), QEMUDisk(name: "a", size: "1G")] }
+        check("a Quadra has one network") {
+            $0.architecture = .m68k
+            $0.networks = try QEMUNetwork.list(from: ["mode=bridged,bridge=en0", "mode=bridged,bridge=en1"])
+        }
         check("two to boot from") {
             $0.opticalDrives = [OpticalDriveConfig(path: "/a", boot: true), OpticalDriveConfig(path: "/b", boot: true)]
         }
