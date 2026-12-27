@@ -9,7 +9,7 @@ import Combine
 // - A Virtualization.framework VM runs in its own service process
 //   (com.apple.Virtualization.VirtualMachine), whichever process started it.
 //   That process holds the VM's disk image open, which is how it's found.
-// - A QEMU VM is its QEMU process (qemuctl reports its PID).
+// - A QEMU VM is its QEMU process (its PID is in its PID file).
 // Memory is the process's physical footprint (Activity Monitor's "Memory"):
 // guest RAM only counts once the guest has touched it. CPU is the share of
 // one core the process used since the last sample.
@@ -32,7 +32,7 @@ nonisolated struct HostUsage: Equatable, Sendable {
 
 /// What a running VM is, for sampling.
 nonisolated struct VMProbe: Sendable {
-    /// VMEntry.name or QEMUVMInfo.id
+    /// VMEntry.name or QEMUVMEntry.id
     let id: String
     /// QEMU: the QEMU process. VZ: nil (found from the disk image)
     let pid: Int?
@@ -213,40 +213,10 @@ extension VMEntry {
     }
 }
 
-extension QEMUVMInfo {
+extension QEMUVMEntry {
     var usageProbe: VMProbe? {
-        guard isRunning, let pid else { return nil }
+        guard let pid else { return nil }
         return VMProbe(id: id, pid: pid, disk: nil, hostPID: nil)
-    }
-
-    /// MiB from MEMORY_SIZE_MB, which goes to QEMU's -m as written: a number
-    /// of MiB ("4096") or a size with a suffix ("512M", "32G", "1.5G").
-    var memoryMB: Int? { Self.megabytes(string("MEMORY_SIZE_MB")) }
-
-    nonisolated static func megabytes(_ text: String?) -> Int? {
-        guard var t = text?.trimmingCharacters(in: .whitespaces).uppercased(), !t.isEmpty else { return nil }
-        if t.hasSuffix("B") && t.count > 1 && Double(t.dropLast()) == nil { t.removeLast() }   // "32GB"
-        let units: [Character: Double] = ["K": 1.0 / 1024, "M": 1, "G": 1024, "T": 1024 * 1024]
-        var factor = 1.0
-        if let u = t.last, let f = units[u] { factor = f; t.removeLast() }
-        guard let n = Double(t), n > 0 else { return nil }
-        return Int((n * factor).rounded())
-    }
-
-    /// vCPUs from CPU_TOPOLOGY ("4", or "sockets=1,cores=4,threads=2").
-    var vcpuCount: Int? {
-        guard let t = string("CPU_TOPOLOGY"), !t.isEmpty else { return nil }
-        let parts = t.split(separator: ",")
-        if let first = parts.first, let n = Int(first) { return n }
-        var product = 1, any = false
-        for p in parts {
-            let kv = p.split(separator: "=")
-            if kv.count == 2, ["sockets", "cores", "threads", "dies", "clusters"].contains(kv[0]),
-               let v = Int(kv[1]) {
-                product *= v; any = true
-            }
-        }
-        return any ? product : nil
     }
 }
 

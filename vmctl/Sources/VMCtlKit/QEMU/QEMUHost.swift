@@ -46,7 +46,10 @@ public struct ThisComputer: QEMUHost {
 
     public func findProgram(_ name: String) -> String? {
         let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
-        return path.split(separator: ":").map { "\($0)/\(name)" }
+        // Apps don't get the PATH that a terminal has
+        let others = ["/opt/local/bin", "/opt/local/sbin", "/opt/homebrew/bin", "/usr/local/bin",
+                      NSString(string: "~/.local/bin").expandingTildeInPath]
+        return (path.split(separator: ":").map(String.init) + others).map { "\($0)/\(name)" }
             .first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 

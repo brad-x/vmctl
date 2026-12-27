@@ -5,7 +5,7 @@ import Yams
 ///
 /// Only a few settings are always there. The computed properties at the end
 /// give the value to use when one is missing.
-public struct QEMUConfig: Decodable {
+public struct QEMUConfig: Decodable, Equatable {
     /// The VM's path below ~/.vmctl ("Linux/Gentoo"). It comes from where the
     /// VM is, not from the file.
     public internal(set) var name = ""
@@ -84,7 +84,7 @@ public struct QEMUConfig: Decodable {
 
 /// A network interface: "shared" (NAT) has a subnet, "bridged" the name of
 /// the computer's interface.
-public struct QEMUNetwork: Decodable {
+public struct QEMUNetwork: Decodable, Hashable {
     public var mode: String
     public var subnet: String?
     public var bridge: String?
@@ -103,7 +103,7 @@ public struct QEMUNetwork: Decodable {
 }
 
 /// A folder of this computer that the guest can mount by its tag.
-public struct QEMUShare: Decodable {
+public struct QEMUShare: Decodable, Hashable {
     /// "9p" or "virtiofs" (Linux only)
     public var type: String?
     public var tag: String
@@ -131,9 +131,18 @@ public struct QEMUShare: Decodable {
         case hostUserID = "HOST_UID", hostGroupID = "HOST_GID"
         case extendedAttributes = "XATTR", extendedAttributeMap = "XATTRMAP"
     }
+
+    /// A 9p share, which every host has
+    public init(tag: String, path: String) {
+        type = "9p"
+        self.tag = tag
+        self.path = path
+        readOnly = false
+        securityModel = "mapped-xattr"
+    }
 }
 
-public struct QEMUOpticalDrive: Decodable {
+public struct QEMUOpticalDrive: Decodable, Equatable {
     public var path: String?
     public var boot: Bool?
 
@@ -160,7 +169,7 @@ public enum QEMUArchitecture: String, CaseIterable {
 
     /// The most networks it can be on: a Quadra only has the network chip on
     /// its board. nil if there's no limit to think of
-    var maximumNetworks: Int? { self == .m68k ? 1 : nil }
+    public var maximumNetworks: Int? { self == .m68k ? 1 : nil }
 
     func checkNumber(of networks: [QEMUNetwork]) throws {
         if let maximum = maximumNetworks, networks.filter({ $0.mode != "none" }).count > maximum {
@@ -189,18 +198,35 @@ extension QEMUConfig {
     }
 
     /// Whether the graphics device has 3D: virtio-vga-gl, virtio-gpu-gl-pci…
-    var uses3D: Bool {
-        let device = (graphicsDevice ?? "").prefix { $0 != "," }
+    var uses3D: Bool { Self.uses3D(graphicsDevice: graphicsDevice ?? "") }
+
+    public static func uses3D(graphicsDevice: String) -> Bool {
+        let device = graphicsDevice.prefix { $0 != "," }
         return device.hasSuffix("-gl") || device.contains("-gl-")
     }
 
-    /// The number of processors, for lists: CPU_TOPOLOGY is "4" or
-    /// "cpus=4,sockets=1,…"
+    /// The number of processors. CPU_TOPOLOGY is "4", "cpus=4,sockets=1,…"
+    /// or only "sockets=1,cores=2,threads=2".
     public var cpuCount: Int? {
-        let topology = cpuTopology ?? "1"
-        let first = topology.split(separator: ",").first { !$0.contains("=") || $0.hasPrefix("cpus=") }
-        return first.flatMap { Int($0.replacingOccurrences(of: "cpus=", with: "")) }
+        let parts = (cpuTopology ?? "1").split(separator: ",").map { $0.split(separator: "=") }
+        if let total = parts.first(where: { $0.count == 1 || $0[0] == "cpus" }) {
+            return total.last.flatMap { Int($0) }
+        }
+        let factors = parts.compactMap { Int($0[1]) }
+        return factors.isEmpty ? nil : factors.reduce(1, *)
     }
+
+    /// The memory in MB: a plain number is in MB already, and QEMU also takes
+    /// "512M", "4G" or "1.5G".
+    public var memoryMB: Int? {
+        guard let text = memorySize?.uppercased(), let last = text.last else { return nil }
+        let units: [Character: Double] = ["K": 1.0 / 1024, "M": 1, "G": 1024, "T": 1024 * 1024]
+        let number = units[last] == nil ? text : String(text.dropLast())
+        return Double(number).map { Int(($0 * (units[last] ?? 1)).rounded()) }
+    }
+
+    /// The port to connect a VNC viewer to
+    public var vncPort: Int? { vncDisplay.flatMap { Int($0) }.map { 5900 + $0 } }
 
     /// A VM without a list of optical drives has one, and it's empty.
     public var opticalDrives: [OpticalDrive] {

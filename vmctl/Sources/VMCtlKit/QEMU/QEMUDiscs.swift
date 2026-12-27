@@ -147,22 +147,25 @@ extension QMPClient {
         guard devices.contains(where: { $0["name"] as? String == "usb-controller-0" }) else {
             throw VMCtlError.disc("this kind of VM can only get another drive while it is stopped")
         }
-        let answer = try runMonitorCommand("drive_add 0 if=none,media=cdrom,id=cdrom\(number)")
-        guard answer == "OK" else {
-            throw VMCtlError.disc(answer.isEmpty ? "QEMU did not add the drive" : answer)
-        }
+        // An adapter that isn't plugged in until the drive is in it: this way
+        // the drive can start empty
+        let adapter = "cdrom\(number)-usb"
+        try run("device_add", ["driver": "usb-bot", "id": adapter, "bus": "usb-controller-0.0"])
         do {
-            try run("device_add", ["driver": "usb-storage", "drive": "cdrom\(number)", "removable": true,
-                                   "bus": "usb-controller-0.0", "id": "cdrom\(number)-usb"])
+            try run("device_add", ["driver": "scsi-cd", "id": "cdrom\(number)", "bus": "\(adapter).0"])
+            try run("qom-set", ["path": "/machine/peripheral/\(adapter)", "property": "attached", "value": true])
         } catch {
-            _ = try? runMonitorCommand("drive_del cdrom\(number)")
+            _ = try? run("device_del", ["id": adapter])
             throw error
         }
     }
 
+    /// The drives that were there at the start have this name themselves, and
+    /// those that were added have it as their device's.
     private func opticalDrive(_ number: Int) throws -> Drive? {
+        let name = "cdrom\(number)"
         let all = try run("query-block") as? [[String: Any]] ?? []
-        guard let drive = all.first(where: { $0["device"] as? String == "cdrom\(number)" }),
+        guard let drive = all.first(where: { $0["device"] as? String == name || $0["qdev"] as? String == name }),
               let device = drive["qdev"] as? String else { return nil }
         let inserted = drive["inserted"] as? [String: Any]
         return Drive(device: device, disc: inserted?["file"] as? String)
@@ -184,11 +187,5 @@ extension QMPClient {
         }
         try action(true)
         return true
-    }
-
-    /// For what QEMU offers only in its monitor for people
-    private func runMonitorCommand(_ command: String) throws -> String {
-        let answer = try run("human-monitor-command", ["command-line": command]) as? String
-        return (answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

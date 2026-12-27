@@ -4,8 +4,8 @@ import Yams
 /// VMs, folders and their files: what every platform shares. Running
 /// Virtualization VMs is in Mac/, which other platforms leave out.
 public class VMCtl {
-    /// Where VMs live: ~/.vmctl ($VMCTL_HOME overrides it), shared with
-    /// qemuctl. A VM is a directory holding vm.yaml anywhere in the tree;
+    /// Where VMs live: ~/.vmctl ($VMCTL_HOME overrides it). A VM is a
+    /// directory holding vm.yaml, or vm.yml for QEMU's, anywhere in the tree;
     /// directories that aren't VMs (of either kind) are folders.
     public static var vmctlHome: URL {
         let env = ProcessInfo.processInfo.environment

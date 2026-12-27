@@ -99,7 +99,10 @@ struct Screenshot: ParsableCommand {
 /// in one of its own in the background.
 func startQEMUVM(_ vm: QEMUVM, window: Bool, inBackground: Bool) throws {
     if inBackground {
-        try startInBackground(vm, window: window)
+        let vmctl = URL(fileURLWithPath: resolveExecutablePath())
+        let pid = try vm.startInBackground(window: window, vmctl: vmctl)
+        print("\(vm.name) started (PID \(pid))")
+        if !window, let port = vm.config.vncPort { print("  VNC: localhost:\(port)") }
     } else {
         try runInThisProcess(vm, window: window)
     }
@@ -129,35 +132,6 @@ private func stopHandler(for vm: QEMUVM, signal number: Int32) -> DispatchSource
     }
     source.resume()
     return source
-}
-
-private func startInBackground(_ vm: QEMUVM, window: Bool) throws {
-    guard vm.state == .stopped else { throw VMCtlError.vmAlreadyRunning(vm.name) }
-    let log = vm.directory.appendingPathComponent("start.log")
-    try Data().write(to: log)       // only what this start says
-
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: resolveExecutablePath())
-    process.arguments = ["start", vm.name, "--foreground"] + (window ? ["--gui"] : [])
-    process.standardInput = FileHandle.nullDevice
-    let output = try FileHandle(forWritingTo: log)
-    process.standardOutput = output
-    process.standardError = output
-    try process.run()
-
-    while process.isRunning {
-        if vm.answers, case .running(let pid) = vm.state {
-            print("\(vm.name) started (PID \(pid))")
-            if !window, let display = vm.config.vncDisplay.flatMap({ Int($0) }) {
-                print("  VNC: localhost:\(5900 + display)")
-            }
-            return
-        }
-        Thread.sleep(forTimeInterval: 0.1)
-    }
-    let messages = ((try? String(contentsOf: log, encoding: .utf8)) ?? "")
-        .split(separator: "\n").filter { !$0.hasPrefix("Command: ") }.suffix(5)
-    throw VMCtlError.startFailed(vm.name, "\n" + messages.joined(separator: "\n") + "\nLog: \(log.path)")
 }
 
 func stopQEMUVM(_ vm: QEMUVM, force: Bool, timeout: Int) throws {

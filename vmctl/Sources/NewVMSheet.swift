@@ -45,7 +45,7 @@ struct NewVMSheet: View {
                 card(.qemu, icon: "cpu", title: "QEMU",
                      detail: qemu.available
                         ? "Any architecture: x86_64, aarch64, PowerPC, m68k. Hypervisor.framework, the HybridHypervisor engine or emulation."
-                        : "qemuctl isn't installed.")
+                        : "QEMU isn't installed.")
                     .disabled(!qemu.available)
                 card(.docker, icon: "shippingbox", title: "Docker Host",
                      detail: existingDocker.map { "You already have one: \($0). vmctl runs a single Docker host." }

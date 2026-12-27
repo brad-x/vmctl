@@ -2,7 +2,7 @@ import Foundation
 
 /// A QEMU VM: its settings, whether it runs, and how to stop it. QEMURunner
 /// starts it.
-public struct QEMUVM {
+public struct QEMUVM: Equatable {
     /// Its path below ~/.vmctl: "Linux/Gentoo"
     public let name: String
     public let directory: URL
