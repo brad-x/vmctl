@@ -1,45 +1,62 @@
 ---
 name: vmctl-dev
-description: Change, build and test vmctl (the SwiftUI app for Virtualization.framework + QEMU VMs), qemuctl's CLI/TUI, and their MacPorts ports (vmctl, qemuctl, vmnet-helper, py-virt-firmware) without touching the user's real VMs. Use for any vmctl/qemuctl change, a port bump, or testing the app on the test Mac.
+description: Change, build and test vmctl (the SwiftUI app and the command line for Virtualization.framework and QEMU VMs, on macOS and Linux) and its packages (vmctl, vmnet-helper, py-virt-firmware) without touching the user's real VMs. Use for any vmctl change, a package bump, or testing the app on the test Mac.
 ---
 
-# vmctl / qemuctl development
+# vmctl development
 
 > **Machines and paths.** This names roles, not machines: **the test Mac** (Apple silicon, macOS 27, Xcode 27, reached with `ssh $TEST_MAC`) and **the Intel Mac** (macOS 26, Xcode 26.3, where Claude's shell runs). `$SRC` is where the repositories are checked out, `$BENCH` the engine test bench on the test Mac, `$GLTEST` the GL test directory (test disk images, `run*.sh`, `tools/winid`, a CGWindowList helper that prints window ids) and `$W11D_TOOLS` the Windows debugging tools. Keep your own host names, paths and addresses in your Claude memory or a `CLAUDE.local.md`, not in this repository.
 
-Repos: `$SRC/vmctl` (app in `vmctl/Sources`, CLI in `vmctl-cli`, VMCtlKit shared via symlink), `$SRC/qemuctl` (`Python/qemuctl.py`), `$SRC/macports-custom` (ports `emulators/vmctl`, `sysutils/qemuctl`, `net/vmnet-helper`, `python/py-virt-firmware`, `emulators/qemu-hvdbt`). Every change: branch + `tea pr create --repo brad/<repo>` (qemuctl's remote is http://, so tea needs `--repo`). The user merges.
+Repos: `$SRC/vmctl` and `$SRC/macports-custom` (ports `emulators/vmctl`, `net/vmnet-helper`, `python/py-virt-firmware`, `emulators/qemu-hvdbt`). Every change: branch + `tea pr create --repo brad/<repo>`. The user merges. qemuctl and qemu-netctl were retired on 2026-12-27: vmctl does what they did.
+
+## Layout
+- `vmctl/Sources/VMCtlKit` is the shared code; the CLI's `vmctl-cli/Sources/VMCtlKit` is a symlink to it. The app compiles it into itself (no separate module), so type names must not clash with the app's.
+  - `QEMU/`: settings (QEMUConfig, QEMUSettings, QEMUConfigFile), the command (QEMUCommandBuilder and its extensions), the running VM (QEMUVM, QMPClient, QEMURunner). `Mac/`: Virtualization.framework, left out on Linux by Package.swift. `Linux/`: shared networks; builds everywhere, so its tests run on a Mac.
+- `vmctl-cli/Sources/vmctl-cli`: the commands. **Declare each command once**, with `#if os(macOS)` only around the Virtualization part; never one copy per platform.
+- A QEMU VM has a `vmctl start NAME --foreground` process that stays with it, starts vmnet-helper, swtpm and virtiofsd, and cleans up. The app starts it through `Contents/MacOS/vmctl-cli` in its bundle.
+- The app target's default actor isolation is `nonisolated`, as in the package. Slow work goes through `inBackground` / `QEMUManager.withVM`.
 
 ## Rules
-- The app never builds QEMU command lines: add what it needs to qemuctl's CLI (JSON, non-interactive flags) and call that.
-- Never test against the user's VMs (`~/.vmctl`, shared by qemuctl and vmctl since 2026-12-07): use a temporary base path (`qemuctl -b /tmp/x ...`, and `VMCTL_HOME=/tmp/x/vms` for the app). Copying their vm.yml/vm.yaml files (configs only, no disks) into /tmp/x is fine for realistic test data.
+- Code should be readable for someone with 1-3 years of Swift: small well-named types and functions, comments that say why.
+- **QMP only**, never QEMU's text monitor. A QMP socket serves one client; macOS refuses a second one (`ECONNREFUSED`), which doesn't mean that QEMU is shutting down. Only a missing socket does.
+- State is evaluated, never timed: the lock on `vm.pid` says whether QEMU lives, `qmp.sock` whether the guest does, an answer to `query-status` whether it's ready.
+- Never test against the user's VMs in `~/.vmctl`: set `VMCTL_HOME=/tmp/x`. Copies of their vm.yml/vm.yaml (configs only) are fine as test data.
+- `vm.yml` is edited in place (QEMUConfigFile), so settings that vmctl doesn't know stay. Test values that YAML could misread, such as an all-digit MAC address.
 - No firmware from UTM.app. No Apple ID: build unsigned, `codesign --force --sign - --entitlements vmctl/vmctl.entitlements`.
 
-## Test qemuctl changes
-- the Intel Mac (macOS 26) or the test Mac (`ssh $TEST_MAC`, M2, macOS 27; prefix commands with `export PATH=/opt/local/bin:$PATH` over ssh).
-- Run the branch file directly with the Python the installed qemuctl uses (the `exec` line of `$(which qemuctl)`; MacPorts: `/opt/local/bin/python3.14`): `/opt/local/bin/python3.14 <path>/qemuctl.py -b /tmp/x <cmd>`; on the test Mac scp it to /tmp first.
-- Write multi-step tests as a bash script (zsh doesn't word-split `$VAR` commands).
-- To see the QEMU command/env without a VM: `QEMU_CUSTOM_BINARY: /tmp/x/fake` in a throwaway vm.yml (script writing each of `"$@"` on its own line, so a split argument shows); throwaway vm.yml needs UUID and VNC_PORT.
-- Regression check for any change to how the command line is built: copy every real vm.yml from both Macs (configs only) into /tmp, set `QEMU_CUSTOM_BINARY` to the fake in each, `start` each with master's qemuctl.py and with the branch's, and diff the recorded argv; they must be identical unless the change means them to differ.
-- QEMU starts without a shell (`shlex.split` of the built string): every path or name in it goes through `qemu_cmd_arg()` (`shlex.quote`). Names may contain spaces.
-- Real boots: overlay the test disks, never the originals: `qemu-img create -f qcow2 -b $GLTEST/disk-amd64.qcow2 -F qcow2 /tmp/x/VM/root` (x86, BIOS boot, cloud-init user `tester`, provisioned for MAC "52:54:00:12:34:56" — quote it in YAML). Guest IP on vmnet: `arp -an | grep <subnet>` (leases are keyed by client-id). `qemuctl screenshot` shows the screen.
-- Clean up `/tmp/x` and processes afterwards (`pgrep -fl /tmp/x`).
-- A throwaway vm.yml with both `NETWORKS` and `NETWORK_MODE` is rejected: drop both (or keep only `NETWORKS`). Older VMs use `<name>.yml` instead of `vm.yml`.
-- Per-VM settings run through the same places as `HVDBT_ENGINE` / `RTC_BASE`: `optional_fields` (create), `scalar_map` (edit), the argparse flags of both, and the TUI (options list, row, picker, form defaults, state from the config, argv, `a.<field>`).
+## Build and unit tests
+- macOS: `cd vmctl-cli && swift build && swift test`. The binary is `$(swift build --show-bin-path)/vmctl-cli`.
+- App, on the Intel Mac: `xcodebuild -project vmctl.xcodeproj -scheme vmctl -configuration Debug -derivedDataPath <scratch>/dd CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO build`. For both architectures add `ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO`, after a universal release build of the CLI in `vmctl-cli/.build/apple/Products/Release` (see `build.sh`), which the app embeds.
+- Linux: `./build-linux.sh` (a Swift container with the static SDK, needs Docker) runs the tests and writes static binaries to `Release/linux`. Try them in a Debian container; one with VMs on shared networks needs `--privileged`, `/dev/net/tun` and a setuid `qemu-bridge-helper`.
+- Don't edit files while a build runs, and check which binary a test really used.
 
-## Build and test the app
-- The sidebar is one folder tree for both kinds (VZ VMs are directories with `vm.yaml`, QEMU VMs come from `qemuctl list --json`), each row badged VZ / QEMU-HVF / QEMU-HVDBT / QEMU-TCG (`Hypervisor` in SidebarFolders.swift). The sidebar is at least 250 pt wide; check long names still fit after row changes.
-- Build on the Intel Mac (Xcode 26.3): `xcodebuild -project vmctl.xcodeproj -scheme vmctl -configuration Debug -derivedDataPath <scratch>/dd CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO build`. The test Mac's Xcode 27 can't resolve packages (components out of date).
-- Ghostty on the Intel Mac has no Screen Recording, so test visually on the test Mac: codesign the .app (above), `rsync` it to the test Mac's /tmp, make a wrapper `printf '#!/bin/sh\nexport PATH=/opt/local/bin:/opt/local/sbin:$PATH\nexec /opt/local/bin/python3.14 /tmp/x/qemuctl.py -b /tmp/x/vms "$@"\n'` (without PATH, qemuctl run over ssh can't find QEMU) (or `exec /opt/local/bin/qemuctl -b /tmp/x/vms` to test only the app), and launch in the GUI session: `sudo -n launchctl asuser $(id -u) sudo -n -u $(id -un) /usr/bin/env VMCTL_HOME=/tmp/x/vms QEMUCTL_PATH=/tmp/x/qemuctl /tmp/x/vmctl.app/Contents/MacOS/vmctl &`. The app restores the sidebar width the user last had, so a changed default width only shows through a raised minimum.
-- Screenshot: `$GLTEST/tools/winid vmctl` → id of the `[vmctl]` window → `screencapture -x -o -l <id> f.png; sips -Z 1100 f.png`, scp back, Read it. `-l` captures the window even when it isn't on screen (another app full screen, another Space). The app's own PID: `ps -axo pid=,command= | awk '$2=="/tmp/x/vmctl.app/Contents/MacOS/vmctl"{print $1}'` (`pgrep -f … | tail -1` can return the sudo wrapper).
-- VMCtlKit code without a CLI command (e.g. `VMCtl.rename`): build the CLI with a temporary hook at the top of main.swift (an env var that calls the function inside `MainActor.assumeIsolated` and exits), codesign it with the entitlements, test against a `VMCTL_HOME` under /tmp, then restore main.swift. A VZ VM looks running to VMCtlKit when its `vm.state` names a live `host_pid`. On the Intel Mac a VZ VM with an empty disk stops at once ("Internal Virtualization error"), so it can't be kept running there.
-- No clicking over ssh (no UI scripting): drive state with the CLI (e.g. `start --detach -g` in the GUI session with PATH set, `mvdir`), restart the app to change selection (it selects the first VZ VM, else the first QEMU VM by name). Kill with `sudo -n pkill -f /tmp/x/vmctl.app`.
-- The app auto-refreshes every 10 s.
+## Test QEMU VMs
+- On the test Mac, put MacPorts on the PATH first (`export PATH=/opt/local/bin:$PATH`). When you replace a binary there, `rm` the old one first: macOS kills a program whose file was overwritten in place, without a message.
+- `vmctl qemu-command NAME [--gui]` shows a VM's QEMU command without starting it. After a change to the command builder, compare its output with that of the last release for copies of all real configs.
+- Real boots: overlay the test disks, never the originals: `qemu-img create -f qcow2 -b $GLTEST/disk-amd64.qcow2 -F qcow2 /tmp/x/VM/root` (x86, BIOS boot, cloud-init user `tester`, provisioned for MAC "52:54:00:12:34:56"). `vmctl list` shows a guest's IP address, `vmctl screenshot` its screen.
+- Write multi-step tests as a bash or Python script (zsh doesn't word-split `$VAR`).
+- 68k VMs need a `Quadra800.ROM` in their folder. Work with copies of the user's.
+- Clean up `/tmp/x` and processes afterwards (`pgrep -fl /tmp/x`).
+
+## Test the app
+- The sidebar is one folder tree for both kinds of VM, each row badged VZ / QEMU-HVF / QEMU-HVDBT / QEMU-TCG. It is at least 250 pt wide; check long names after row changes. The app refreshes every 10 s.
+- Test visually on the test Mac (Ghostty on the Intel Mac has no Screen Recording): codesign the .app, `rsync` it to /tmp/x, and launch it in the GUI session with a bare environment, as Finder would: `sudo -n launchctl asuser $(id -u) sudo -n -u $(id -un) /usr/bin/env -i HOME=$HOME USER=$USER PATH=/usr/bin:/bin:/usr/sbin:/sbin VMCTL_HOME=/tmp/x/vms /tmp/x/vmctl.app/Contents/MacOS/vmctl &`.
+- Screenshot: `$GLTEST/tools/winid vmctl` → id of the `[vmctl]` window → `screencapture -x -o -l <id> f.png; sips -Z 1100 f.png`, scp back, Read it. `-l` also captures a window that isn't on screen.
+- No clicking over ssh. To run the app's own actions, build it with a temporary file that is never committed: a function called from ContentView's `.onAppear` when an environment variable is set, which calls QEMUManager, VMLibrary and VMManager and writes a log. Remove it before committing, and say in the PR that no buttons were clicked.
+- On the Intel Mac a Virtualization VM with an empty disk stops at once ("Internal Virtualization error").
+
+## Open release pull requests
+
+- Fetch the current default branches and confirm the intended source PRs are merged before pinning their merge commits. Use separate PRs for MacPorts and Homebrew. Bump only the packages whose source changed.
+- Use the signed-in `tea` profile for Gitea and `gh pr create --repo <owner>/homebrew-custom --body-file <file>` for GitHub. For an HTTPS checkout that does not already use GitHub CLI credentials, use `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin <branch>` to limit the helper to that push.
+- If Gitea DNS fails in a restricted Codex session, try the authorized outside-sandbox route before changing DNS or credentials. `tea issues list` can expose the lookup failure when the issue-detail command panics.
+- Run `port lint --nitpick` and `ruby -c` on the changed package files. Record build and install results separately from syntax and lint checks.
 
 ## Test ports
 - `port lint --nitpick` in the port dir; unknown-dependency errors for not-yet-indexed sibling ports are expected.
 - To build ports that depend on each other: push the branch, then in the MacPorts source clone (`/opt/local/var/macports/sources/macports-custom`, brad-owned) `git switch -c <x>-test origin/<branch> && portindex`, `sudo -n port -N destroot <port>`, then restore: `git restore` any copied files, `git switch master && git branch -D <x>-test && git pull --ff-only && portindex`, remove the `work` symlinks MacPorts leaves in port dirs.
-- `port destroot` INSTALLS the run dependencies — tell the user what got installed. Destrooting vmctl installs AND activates the branch's qemuctl: afterwards `sudo port -f activate qemuctl @<previous>` and `sudo port uninstall qemuctl @<test version>` so the user's Mac is as it was.
+- `port destroot` INSTALLS the run dependencies — tell the user what got installed. A copy of the port directory in `/Users/Shared/<x>/vmctl` is enough to destroot vmctl (`port` drops to the `macports` user, who can't read your home). Then create, start and stop a VM with the binary in the destroot.
 - SwiftPM inside MacPorts: `CFFIXED_USER_HOME`/`HOME` into the work dir, `-packageCachePath`, `-IDEPackageSupportDisableManifestSandbox=YES` (xcodebuild) / `--disable-sandbox` (swift build).
 - Xcode 27 (the test Mac): swiftc's macro plugin sandbox (SwiftUI @State) also can't nest in MacPorts' → `OTHER_SWIFT_FLAGS=-disable-sandbox`; SwiftPM multi-arch output moved to .build/out (use --show-bin-path); Xcode 27 resolves vmctl-cli as a local package with the app, so their package versions must agree. Test port builds on BOTH Macs (Xcode 26.3 on the Intel Mac, 27 on the test Mac).
 - vmnet-helper must be signed with upstream's `building/entitlements.plist` or it fails as a user on macOS 26+ (`VMNET_FAILURE`).
-- When qemuctl or vmctl change, bump `git.branch` (commit) and `version` in their ports, and the formula's `revision:`/`version` in homebrew-custom (both package managers, every time). A second bump on the same date keeps the version and raises `revision` (port) / adds `revision N` (formula).
+- When vmctl changes, bump `git.branch` (commit) and `version` in its port, and the formula's `revision:`/`version` in homebrew-custom (both package managers, every time). A second bump on the same date keeps the version and raises `revision` (port) / adds `revision N` (formula).
