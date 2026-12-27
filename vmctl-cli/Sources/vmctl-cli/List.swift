@@ -77,6 +77,8 @@ struct List: ParsableCommand {
                 cdroms: cfg.opticalDriveList, cdromBootSupported: cfg.discBootSupported))
         }
 
+        results += VMCtl().qemuVMs().map(entry(for:))
+
         if results.isEmpty { print("No VMs found in \(VMCtl.vmctlHome.path)"); return }
 
         if json {
@@ -90,7 +92,7 @@ struct List: ParsableCommand {
         // Table output. The name column fits the longest name ("Folder/Name").
         func path(_ vm: VMEntry) -> String { vm.folder.map { "\($0)/\(vm.name)" } ?? vm.name }
         let nameWidth = max(20, (results.map { path($0).count }.max() ?? 0) + 2)
-        let hdr = row(("NAME",nameWidth), ("STATUS",10), ("PID",8), ("CPUS",6),
+        let hdr = row(("NAME",nameWidth), ("KIND",6), ("STATUS",10), ("PID",8), ("CPUS",6),
                        ("MEM MB",8), ("INTERFACE",10), ("MAC",20), ("IP",0))
         print(hdr)
         print(String(repeating: "─", count: hdr.count))
@@ -99,7 +101,7 @@ struct List: ParsableCommand {
             let ifaces = vm.sortedInterfaces
             if ifaces.isEmpty {
                 print(row(
-                    (path(vm), nameWidth), (vm.status, 10),
+                    (path(vm), nameWidth), (vm.kind, 6), (vm.status, 10),
                     (vm.pid.map(String.init) ?? "", 8),
                     (vm.cpus.map(String.init) ?? "", 6),
                     (vm.memory_mb.map(String.init) ?? "", 8)))
@@ -107,7 +109,7 @@ struct List: ParsableCommand {
                 for (i, iface) in ifaces.enumerated() {
                     if i == 0 {
                         print(row(
-                            (path(vm), nameWidth), (vm.status, 10),
+                            (path(vm), nameWidth), (vm.kind, 6), (vm.status, 10),
                             (vm.pid.map(String.init) ?? "", 8),
                             (vm.cpus.map(String.init) ?? "", 6),
                             (vm.memory_mb.map(String.init) ?? "", 8),
@@ -115,12 +117,38 @@ struct List: ParsableCommand {
                             (iface.ip ?? "", 0)))
                     } else {
                         print(row(
-                            ("", nameWidth), ("", 10), ("", 8), ("", 6), ("", 8),
+                            ("", nameWidth), ("", 6), ("", 10), ("", 8), ("", 6), ("", 8),
                             (iface.name, 10), (iface.mac, 20),
                             (iface.ip ?? "", 0)))
                     }
                 }
             }
         }
+    }
+
+    /// A QEMU VM as a row of the list
+    private func entry(for vm: QEMUVM) -> VMEntry {
+        var status = "stopped", pid: Int?
+        switch vm.state {
+        case .stopped: break
+        case .running(let number): (status, pid) = ("running", number)
+        case .shuttingDown(let number): (status, pid) = ("stopping", number)
+        }
+        var interfaces: [String: VMEntry.InterfaceInfo] = [:]
+        for (number, network) in (vm.config.networks ?? []).enumerated() where network.mode != "none" {
+            var ip: String?
+            #if os(macOS)
+            if pid != nil { ip = VMCtl.lookupIP(forMAC: network.mac) }
+            #endif
+            interfaces["net\(number)"] = VMEntry.InterfaceInfo(mac: network.mac, ip: ip)
+        }
+        // A plain number is in MB, as QEMU has it
+        let memory = vm.config.memorySize.flatMap { try? VMCtl.parseSizeMiB($0) }
+        return VMEntry(
+            name: vm.directory.lastPathComponent, dir: vm.directory.path, status: status, pid: pid,
+            started_at: nil, cpus: vm.config.cpuCount, memory_mb: memory,
+            interfaces: interfaces, shared_folders: nil, folder: VMCtl.folder(of: vm.directory),
+            cdroms: vm.config.opticalDrives, cdromBootSupported: vm.config.architectureName != "m68k",
+            kind: "qemu")
     }
 }

@@ -5,7 +5,7 @@ import Foundation
 extension QEMUCommandBuilder {
     mutating func addDisplay() {
         var display = showsWindow ? config.displayType ?? defaultWindow : vncDisplay()
-        if usesOpenGL { display += openGLOption(for: display) }
+        if config.uses3D { display += openGLOption(for: display) }
         if kind(of: display) == "spice-app" || kind(of: display) == "spice" { addSpiceAgent() }
         arguments.add("-display", display)
     }
@@ -22,8 +22,6 @@ extension QEMUCommandBuilder {
     // MARK: VNC
 
     private mutating func vncDisplay() -> String {
-        // There's no window to wait for: QEMU goes to the background
-        arguments.add("-daemonize")
         guard let number = config.vncDisplay else { return "none" }
         guard config.vncPassword != nil else { return "vnc=:\(number)" }
 
@@ -36,13 +34,7 @@ extension QEMUCommandBuilder {
 
     // MARK: 3D
 
-    /// Whether the graphics device has 3D: virtio-vga-gl, virtio-gpu-gl-pci…
-    private var usesOpenGL: Bool {
-        let device = kind(of: config.graphicsDevice ?? "")
-        return device.hasSuffix("-gl") || device.contains("-gl-")
-    }
-
-    /// Such a device needs a display that can draw 3D, and an option for it.
+    /// A 3D graphics device needs a display that can draw 3D, and an option for it.
     private mutating func openGLOption(for display: String) -> String {
         // On a Mac it's drawn by ANGLE, which only has OpenGL ES
         let option = host.isMac ? ",gl=es" : ",gl=on"

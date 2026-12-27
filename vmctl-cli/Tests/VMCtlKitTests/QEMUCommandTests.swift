@@ -15,6 +15,7 @@ private struct FakeComputer: QEMUHost {
     ]
     var devices: Set<String> = []
     var vmnetHelper: String? = "/opt/local/bin/vmnet-helper"
+    var vmnetHelperNeedsRoot = false
     var bridges: [String: String] = [:]
 
     func fileExists(_ path: String) -> Bool { files.contains(path) }

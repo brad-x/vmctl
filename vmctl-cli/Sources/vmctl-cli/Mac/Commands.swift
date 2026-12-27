@@ -4,23 +4,14 @@ import Virtualization
 import ArgumentParser
 import VMCtlKit
 
-// The commands for Virtualization.framework VMs
+// The commands on macOS. Most are for Virtualization.framework VMs; those that
+// QEMU VMs have too pass them on to the functions in QEMUCommands.
 
 let platformCommands: [ParsableCommand.Type] = [
-    Start.self, Stop.self, Status.self, List.self, Create.self, SetCommand.self,
+    Start.self, Stop.self, Reset.self, Status.self, List.self, Create.self, SetCommand.self,
     Attach.self, Detach.self, BootDisc.self, DockerCommand.self,
     ShowQEMUCommand.self,
 ]
-
-func resolveExecutablePath() -> String {
-    var buf = [CChar](repeating: 0, count: 4096)
-    var size = UInt32(buf.count)
-    if _NSGetExecutablePath(&buf, &size) == 0 {
-        return FileManager.default.string(
-            withFileSystemRepresentation: buf, length: strlen(buf))
-    }
-    return ProcessInfo.processInfo.arguments[0]
-}
 
 func installSignalHandlers(ctl: VMCtl, name: String) {
     let sigintSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
@@ -55,6 +46,9 @@ struct Start: ParsableCommand {
     @Flag(help: "Enable GUI display (runs in foreground)")
     var gui = false
 
+    @Flag(help: "With --gui: return once the VM runs (QEMU VMs)")
+    var detach = false
+
     @Option(help: "Display width in pixels (implies --gui)")
     var displayWidth: Int?
 
@@ -65,6 +59,15 @@ struct Start: ParsableCommand {
     var foreground = false
 
     func run() throws {
+        if let vm = try VMCtl().findQEMUVM(name) {
+            guard iso == nil, displayWidth == nil, displayHeight == nil else {
+                throw ValidationError("--iso and --display-… aren't for QEMU VMs: see attach")
+            }
+            try startQEMUVM(vm, window: gui, inBackground: !foreground && (detach || !gui))
+            return
+        }
+        guard !detach else { throw ValidationError("--detach is for QEMU VMs") }
+
         let missing = VMCtl.resolveDependencies()
         if !missing.isEmpty {
             throw VMCtlError.configError(
@@ -317,10 +320,16 @@ struct Stop: ParsableCommand {
     @Flag(help: "Force immediate poweroff (no ACPI)")
     var force = false
 
-    @Option(help: "Seconds to wait for ACPI shutdown before force-killing (default: 180)")
-    var timeout: Int = 180
+    @Option(name: .customLong("timeout"),
+            help: "Seconds to wait for it to shut down before turning it off (default: 180, QEMU VMs 120)")
+    var givenTimeout: Int?
 
     func run() throws {
+        if let vm = try VMCtl().findQEMUVM(name) {
+            try stopQEMUVM(vm, force: force, timeout: givenTimeout)
+            return
+        }
+        let timeout = givenTimeout ?? 180
         let ctl = VMCtl()
         let dir = try ctl.resolveVMDir(name)
         let paths = ctl.vmPaths(dir)
@@ -404,6 +413,10 @@ struct Status: ParsableCommand {
     var clean = false
 
     func run() throws {
+        if let vm = try VMCtl().findQEMUVM(name) {
+            showStatus(of: vm)
+            return
+        }
         let ctl = VMCtl()
         let dir = try ctl.resolveVMDir(name)
         let paths = ctl.vmPaths(dir)

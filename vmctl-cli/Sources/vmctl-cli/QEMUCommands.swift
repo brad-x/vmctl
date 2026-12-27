@@ -16,10 +16,8 @@ struct ShowQEMUCommand: ParsableCommand {
     var gui = false
 
     func run() throws {
-        let vmctl = VMCtl()
-        let config = try vmctl.loadQEMUConfig(name)
-        var builder = try QEMUCommandBuilder(
-            config: config, directory: VMCtl.vmctlHome.appendingPathComponent(name), showsWindow: gui)
+        guard let vm = try VMCtl().findQEMUVM(name) else { throw VMCtlError.vmNotFound(name) }
+        var builder = try QEMUCommandBuilder(config: vm.config, directory: vm.directory, showsWindow: gui)
         let command = try builder.build()
 
         print(command.shellLine)
@@ -30,5 +28,113 @@ struct ShowQEMUCommand: ParsableCommand {
         for warning in command.warnings {
             fputs("Warning: \(warning)\n", stderr)
         }
+    }
+}
+
+struct Reset: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Restart a running QEMU VM at once, like its reset button")
+
+    @Argument(help: "VM name")
+    var name: String
+
+    func run() throws {
+        guard let vm = try VMCtl().findQEMUVM(name) else {
+            throw VMCtlError.configError("\(name) isn't a QEMU VM")
+        }
+        try vm.reset()
+        print("\(vm.name) restarted")
+    }
+}
+
+// MARK: - What start, stop and status do for a QEMU VM
+
+/// Start a VM, either in this process, which then stays until the VM ends, or
+/// in one of its own in the background.
+func startQEMUVM(_ vm: QEMUVM, window: Bool, inBackground: Bool) throws {
+    if inBackground {
+        try startInBackground(vm, window: window)
+    } else {
+        try runInThisProcess(vm, window: window)
+    }
+}
+
+private func runInThisProcess(_ vm: QEMUVM, window: Bool) throws {
+    // Closing the terminal doesn't stop the VM. Control-C and kill shut it
+    // down properly, and turn it off the second time.
+    signal(SIGHUP, SIG_IGN)
+    let handlers = [SIGINT, SIGTERM].map { number in
+        stopHandler(for: vm, signal: number)
+    }
+    defer { handlers.forEach { $0.cancel() } }
+    try QEMURunner(vm: vm, showsWindow: window).run { message in
+        print(message)
+        fflush(stdout)
+    }
+}
+
+private func stopHandler(for vm: QEMUVM, signal number: Int32) -> DispatchSourceSignal {
+    signal(number, SIG_IGN)         // or it would end this process
+    let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+    var count = 0
+    source.setEventHandler {
+        count += 1
+        try? count == 1 ? vm.pressPowerButton() : vm.turnOff()
+    }
+    source.resume()
+    return source
+}
+
+private func startInBackground(_ vm: QEMUVM, window: Bool) throws {
+    guard vm.state == .stopped else { throw VMCtlError.vmAlreadyRunning(vm.name) }
+    let log = vm.directory.appendingPathComponent("start.log")
+    try Data().write(to: log)       // only what this start says
+
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: resolveExecutablePath())
+    process.arguments = ["start", vm.name, "--foreground"] + (window ? ["--gui"] : [])
+    process.standardInput = FileHandle.nullDevice
+    let output = try FileHandle(forWritingTo: log)
+    process.standardOutput = output
+    process.standardError = output
+    try process.run()
+
+    while process.isRunning {
+        if vm.answers, case .running(let pid) = vm.state {
+            print("\(vm.name) started (PID \(pid))")
+            if !window, let display = vm.config.vncDisplay.flatMap({ Int($0) }) {
+                print("  VNC: localhost:\(5900 + display)")
+            }
+            return
+        }
+        Thread.sleep(forTimeInterval: 0.1)
+    }
+    let messages = ((try? String(contentsOf: log, encoding: .utf8)) ?? "")
+        .split(separator: "\n").filter { !$0.hasPrefix("Command: ") }.suffix(5)
+    throw VMCtlError.startFailed(vm.name, "\n" + messages.joined(separator: "\n") + "\nLog: \(log.path)")
+}
+
+func stopQEMUVM(_ vm: QEMUVM, force: Bool, timeout: Int?) throws {
+    if force {
+        try vm.turnOff()
+        _ = vm.waitUntilStopped(timeout: 30)
+        print("\(vm.name) turned off")
+        return
+    }
+    print("Asking \(vm.name) to shut down…")
+    let shutDown = try vm.stop(timeout: TimeInterval(timeout ?? 120))
+    print(shutDown ? "\(vm.name) stopped" : "\(vm.name) didn't shut down in time and was turned off")
+}
+
+func showStatus(of vm: QEMUVM) {
+    switch vm.state {
+    case .stopped: print("Status:  stopped")
+    case .running(let pid): print("Status:  running\nPID:     \(pid)")
+    case .shuttingDown(let pid): print("Status:  shutting down\nPID:     \(pid)")
+    }
+    print("Name:    \(vm.name)")
+    print("Kind:    QEMU, \(vm.config.architectureName ?? "x86_64")")
+    for (number, network) in (vm.config.networks ?? []).enumerated() {
+        print("  net\(number): \(network.mode) \(network.subnet ?? network.bridge ?? ""), MAC \(network.mac)")
     }
 }

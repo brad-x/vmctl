@@ -40,6 +40,10 @@ public struct QEMUConfig: Decodable {
     var oldNetworkMode: String?
 
     public var graphicsDevice: String?
+    /// macOS: part of the name of the GPU to use for 3D
+    public var gpu: String?
+    /// PC guests on Apple silicon: run them with the HybridHypervisor engine
+    public var usesHybridEngine: Bool?
     public var displayType: String?
     /// The display's number: VNC port 5900 + this
     public var vncDisplay: String?
@@ -68,6 +72,8 @@ public struct QEMUConfig: Decodable {
         case networks = "NETWORKS"
         case oldNetworkMode = "NETWORK_MODE"
         case graphicsDevice = "GRAPHICS_DRIVER"
+        case gpu = "GL_DEVICE"
+        case usesHybridEngine = "HVDBT_ENGINE"
         case displayType = "DISPLAY_TYPE"
         case vncDisplay = "VNC_PORT"
         case vncPassword = "VNC_PASSWORD"
@@ -99,9 +105,24 @@ public struct QEMUShare: Decodable {
     /// 9p: how file owners and permissions are kept
     public var securityModel: String?
 
+    // virtiofs: the program, if it isn't on the PATH; which user and group of
+    // the guest own the files, and as whom on this computer; and extended
+    // attributes, which macOS guests need
+    public var virtiofsd: String?
+    public var guestUserID: Int?
+    public var guestGroupID: Int?
+    public var hostUserID: Int?
+    public var hostGroupID: Int?
+    public var extendedAttributes: Bool?
+    public var extendedAttributeMap: String?
+
     enum CodingKeys: String, CodingKey {
         case type = "TYPE", tag = "TAG", path = "PATH"
         case readOnly = "READONLY", securityModel = "SECURITY_MODEL"
+        case virtiofsd = "VIRTIOFSD"
+        case guestUserID = "GUEST_UID", guestGroupID = "GUEST_GID"
+        case hostUserID = "HOST_UID", hostGroupID = "HOST_GID"
+        case extendedAttributes = "XATTR", extendedAttributeMap = "XATTRMAP"
     }
 }
 
@@ -131,6 +152,20 @@ extension QEMUConfig {
             throw VMCtlError.configError("\(self.name): vmctl has no \(name) VMs")
         }
         return architecture
+    }
+
+    /// Whether the graphics device has 3D: virtio-vga-gl, virtio-gpu-gl-pci…
+    var uses3D: Bool {
+        let device = (graphicsDevice ?? "").prefix { $0 != "," }
+        return device.hasSuffix("-gl") || device.contains("-gl-")
+    }
+
+    /// The number of processors, for lists: CPU_TOPOLOGY is "4" or
+    /// "cpus=4,sockets=1,…"
+    public var cpuCount: Int? {
+        let topology = cpuTopology ?? "1"
+        let first = topology.split(separator: ",").first { !$0.contains("=") || $0.hasPrefix("cpus=") }
+        return first.flatMap { Int($0.replacingOccurrences(of: "cpus=", with: "")) }
     }
 
     /// A VM without a list of optical drives has one, and it's empty.

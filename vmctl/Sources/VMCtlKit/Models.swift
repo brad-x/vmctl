@@ -86,6 +86,8 @@ public struct VMNetState: Codable {
 public struct VMEntry: Codable, Identifiable {
     public var id: String { name }
     public let name: String
+    /// "vz" (Virtualization.framework) or "qemu"
+    public let kind: String
     public let dir: String
     public let status: String
     public let pid: Int?
@@ -128,7 +130,8 @@ public struct VMEntry: Codable, Identifiable {
                 started_at: String?, cpus: Int?, memory_mb: Int?,
                 interfaces: [String: InterfaceInfo], shared_folders: [SharedFolderConfig]?,
                 folder: String? = nil, os: String? = nil,
-                cdroms: [OpticalDrive] = [], cdromBootSupported: Bool = false) {
+                cdroms: [OpticalDrive] = [], cdromBootSupported: Bool = false, kind: String = "vz") {
+        self.kind = kind
         self.name = name; self.dir = dir; self.status = status; self.pid = pid
         self.started_at = started_at; self.cpus = cpus; self.memory_mb = memory_mb
         self.interfaces = interfaces; self.shared_folders = shared_folders

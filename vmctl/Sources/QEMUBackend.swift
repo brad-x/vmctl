@@ -48,7 +48,7 @@ enum JSONValue: Codable, Equatable {
 }
 
 /// One QEMU VM managed by qemuctl (`qemuctl list --json`).
-struct QEMUVM: Codable, Identifiable, Equatable {
+struct QEMUVMInfo: Codable, Identifiable, Equatable {
     let name: String
     let state: String
     let pid: Int?
@@ -70,7 +70,7 @@ struct QEMUVM: Codable, Identifiable, Equatable {
 
     /// Sidebar selection tag; prefixed so it can't collide with a
     /// Virtualization-framework VM of the same name.
-    var id: String { QEMUVM.tag(for: name) }
+    var id: String { QEMUVMInfo.tag(for: name) }
     static func tag(for name: String) -> String { "qemu:" + name }
 
     var isRunning: Bool { state == "running" }
@@ -275,9 +275,9 @@ struct QEMUCtl {
         return r.output
     }
 
-    static func list() async throws -> [QEMUVM] {
+    static func list() async throws -> [QEMUVMInfo] {
         let out = try await check(["list", "--json"])
-        return try JSONDecoder().decode([QEMUVM].self, from: Data(out.utf8))
+        return try JSONDecoder().decode([QEMUVMInfo].self, from: Data(out.utf8))
     }
 
     static func start(_ name: String, gui: Bool) async throws {
@@ -339,7 +339,7 @@ struct QEMUCtl {
 
     // MARK: List edits (each replaces the whole list)
 
-    static func networkFlags(_ nets: [QEMUVM.Network]) -> [String] {
+    static func networkFlags(_ nets: [QEMUVMInfo.Network]) -> [String] {
         guard !nets.isEmpty else { return ["--network", "none"] }
         return nets.flatMap { n -> [String] in
             var spec = "mode=\(n.mode)"
@@ -357,7 +357,7 @@ struct QEMUCtl {
         }
     }
 
-    static func shareFlags(_ shares: [QEMUVM.Share]) -> [String] {
+    static func shareFlags(_ shares: [QEMUVMInfo.Share]) -> [String] {
         guard !shares.isEmpty else { return ["--share", "none"] }
         return shares.flatMap { sh -> [String] in
             ["--share", "type=\(sh.type),tag=\(sh.tag),path=\(sh.path),readonly=\(sh.readOnly)"]
@@ -378,7 +378,7 @@ struct QEMUCtl {
 
 @MainActor
 class QEMUManager: ObservableObject {
-    @Published var vms: [QEMUVM] = []
+    @Published var vms: [QEMUVMInfo] = []
     /// Called with (old path, new path) after a VM or folder moved, so the
     /// selection can follow it.
     var onMoved: ((String, String) -> Void)?
@@ -398,7 +398,7 @@ class QEMUManager: ObservableObject {
         }
     }
 
-    func vm(tag: String?) -> QEMUVM? {
+    func vm(tag: String?) -> QEMUVMInfo? {
         guard let tag else { return nil }
         return vms.first { $0.id == tag }
     }
@@ -434,7 +434,7 @@ class QEMUManager: ObservableObject {
 
     /// Bring the VM's QEMU window to the front. QEMU draws its own Cocoa
     /// window, so there is nothing to embed; activate its process instead.
-    func showDisplay(_ vm: QEMUVM) {
+    func showDisplay(_ vm: QEMUVMInfo) {
         guard let pid = vm.pid,
               let app = NSRunningApplication(processIdentifier: pid_t(pid)) else {
             lastError = "\(vm.name) has no window: start it with GUI on to get one"

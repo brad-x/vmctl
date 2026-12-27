@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// A QEMU VM in the sidebar: leaf name, with its qemuctl folder
 /// ("Classic" for "Classic/MacOS_9") underneath.
 struct QEMUSidebarRow: View {
-    let vm: QEMUVM
+    let vm: QEMUVMInfo
     @ObservedObject var qemu: QEMUManager
     /// Asks for a new name (the sidebar's prompt)
     var rename: () -> Void = {}
@@ -69,7 +69,7 @@ struct QEMUSidebarRow: View {
 // MARK: - Detail
 
 struct QEMUDetailView: View {
-    let vm: QEMUVM
+    let vm: QEMUVMInfo
     @ObservedObject var qemu: QEMUManager
 
     @State private var enableGUI = true
@@ -106,7 +106,7 @@ struct QEMUDetailView: View {
     }
     struct EditShare: Identifiable, Equatable {
         let id = UUID()
-        var share: QEMUVM.Share
+        var share: QEMUVMInfo.Share
         static func == (a: EditShare, b: EditShare) -> Bool { a.share == b.share }
     }
 
@@ -706,7 +706,7 @@ struct QEMUDetailView: View {
                 }
                 applyBar(changed: editNets != savedNets, apply: {
                     let nets = editNets.map {
-                        QEMUVM.Network(mode: $0.mode,
+                        QEMUVMInfo.Network(mode: $0.mode,
                                        subnet: $0.mode == "shared" ? $0.value : nil,
                                        bridge: $0.mode == "bridged" ? $0.value : nil,
                                        mac: $0.mac)
@@ -810,7 +810,7 @@ struct QEMUDetailView: View {
                 }
                 Button {
                     if let path = chooseFolder() {
-                        editShares.append(EditShare(share: QEMUVM.Share(
+                        editShares.append(EditShare(share: QEMUVMInfo.Share(
                             tag: "share\(editShares.count)", path: path, readOnly: false, type: "9p")))
                     }
                 } label: { Label("Add Folder…", systemImage: "plus.circle") }
@@ -1105,7 +1105,7 @@ struct QEMUCreateView: View {
             do {
                 try await QEMUCtl.create(vmName, flags)
                 await qemu.refresh()
-                selection = QEMUVM.tag(for: vmName)
+                selection = QEMUVMInfo.tag(for: vmName)
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription

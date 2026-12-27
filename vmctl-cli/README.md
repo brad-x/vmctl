@@ -78,8 +78,7 @@ sudo cp .build/release/vmctl /usr/local/bin/vmctl
 ### Linux
 
 `./build-linux.sh` builds self-contained binaries for x86_64 and aarch64 in `Release/linux`
-(it needs docker). Virtualization.framework VMs are for macOS only. QEMU VMs are being moved here
-from qemuctl: so far `vmctl qemu-command NAME` shows the command that starts one, on macOS too.
+(it needs docker). Virtualization.framework VMs are for macOS only, QEMU VMs run on both.
 
 ### From the GUI app
 
@@ -130,6 +129,23 @@ vmctl start myvm --gui
 # Attach a disc for this start only (see CD/DVD drives for discs that stay)
 vmctl start myvm --gui --iso /path/to/installer.iso
 ```
+
+### QEMU VMs
+
+QEMU VMs (directories with a `vm.yml`) are moving here from qemuctl. These commands take
+them too, on macOS and Linux; for the rest, still use qemuctl:
+
+```bash
+vmctl list
+vmctl start Linux/Gentoo            # in the background, with VNC
+vmctl start Linux/Gentoo --gui      # in a window; --detach returns once it runs
+vmctl stop Linux/Gentoo             # shut down; --force turns it off
+vmctl reset Linux/Gentoo
+vmctl qemu-command Linux/Gentoo     # show the QEMU command
+```
+
+The name alone (`Gentoo`) is enough if only one VM is called that. A `vmctl` process stays
+with each running VM; its output is in `start.log` in the VM's directory.
 
 ### CD/DVD drives
 

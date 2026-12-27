@@ -1325,9 +1325,9 @@ struct ContentView: View {
                       sel.hasPrefix("qemu:") else { return }
                 let name = String(sel.dropFirst("qemu:".count))
                 if name == old {
-                    manager.selectedVM = QEMUVM.tag(for: new)
+                    manager.selectedVM = QEMUVMInfo.tag(for: new)
                 } else if name.hasPrefix(old + "/") {
-                    manager.selectedVM = QEMUVM.tag(for: new + name.dropFirst(old.count))
+                    manager.selectedVM = QEMUVMInfo.tag(for: new + name.dropFirst(old.count))
                 }
             }
             missingDeps = VMCtl.resolveDependencies()
