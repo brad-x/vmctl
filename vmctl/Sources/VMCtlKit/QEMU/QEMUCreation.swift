@@ -214,20 +214,6 @@ private struct QEMUVMFiles {
     }
 
     private func runQEMUImg(_ arguments: [String]) throws {
-        guard let program = host.findProgram("qemu-img") else {
-            throw VMCtlError.configError("qemu-img not found: install QEMU, or add it to the PATH")
-        }
-        let process = Process(), errors = Pipe()
-        process.executableURL = URL(fileURLWithPath: program)
-        process.arguments = arguments
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = errors
-        try process.run()
-        let message = errors.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw VMCtlError.configError(String(decoding: message, as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines))
-        }
+        try runProgram("qemu-img", arguments, host: host)
     }
 }

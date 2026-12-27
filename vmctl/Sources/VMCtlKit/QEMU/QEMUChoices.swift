@@ -27,7 +27,7 @@ public struct QEMUChoices: Codable {
         self.architecture = architecture.rawValue
         graphicsDevices = Self.allGraphicsDevices
         let program = program ?? host.findProgram("qemu-system-\(architecture.rawValue)")
-        let help = program.flatMap { programOutput($0, ["-cpu", "help"], showsErrors: false) }
+        let help = program.flatMap { try? runProgram($0, ["-cpu", "help"]) }
         cpuModels = [Choice(label: "(default — let vmctl pick)", value: "")]
             + Self.cpuModels(fromHelp: help ?? "")
         gpus = [Choice(label: "Any GPU (macOS default)", value: "")]

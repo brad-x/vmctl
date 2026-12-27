@@ -138,7 +138,6 @@ public struct QEMUCommandBuilder {
     /// How vmctl talks to the running QEMU, and finds it.
     private mutating func addControlChannels() {
         arguments.add("-pidfile", path("vm.pid"))
-        arguments.add("-monitor", "unix:\(path("monitor.sock").asQEMUValue),server,nowait")
         arguments.add("-qmp", "unix:\(path("qmp.sock").asQEMUValue),server,nowait")
         arguments.add("-uuid", config.uuid)
     }

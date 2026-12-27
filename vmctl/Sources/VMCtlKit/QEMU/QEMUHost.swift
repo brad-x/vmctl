@@ -17,8 +17,8 @@ public protocol QEMUHost {
     /// macOS: the program that connects a VM to a network without root
     var vmnetHelper: String? { get }
     var vmnetHelperNeedsRoot: Bool { get }
-    /// Linux: the bridge that VMs on this subnet share, set up if needed; nil
-    /// without qemu-netctl, which does that
+    /// Linux: the bridge that VMs on this subnet share, set up if possible; nil
+    /// if it isn't, as that takes root
     func bridge(forSubnet subnet: String) -> String?
 }
 
@@ -47,7 +47,8 @@ public struct ThisComputer: QEMUHost {
     public func findProgram(_ name: String) -> String? {
         let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
         // Apps don't get the PATH that a terminal has
-        let others = ["/opt/local/bin", "/opt/local/sbin", "/opt/homebrew/bin", "/usr/local/bin",
+        let others = ["/opt/local/bin", "/opt/local/sbin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/sbin",
+                      "/sbin",
                       NSString(string: "~/.local/bin").expandingTildeInPath]
         return (path.split(separator: ":").map(String.init) + others).map { "\($0)/\(name)" }
             .first { FileManager.default.isExecutableFile(atPath: $0) }
@@ -56,7 +57,7 @@ public struct ThisComputer: QEMUHost {
     public func qemuHasDevice(_ device: String, program: String) -> Bool {
         // The help of one device, as "-device help" leaves out those that a
         // machine creates itself
-        let help = programOutput(program, ["-device", device + ",help"], showsErrors: false)
+        let help = try? runProgram(program, ["-device", device + ",help"])
         return help?.contains("\(device) options:") ?? false
     }
 
@@ -87,28 +88,15 @@ public struct ThisComputer: QEMUHost {
     }
 
     public func bridge(forSubnet subnet: String) -> String? {
-        guard let netctl = findProgram("qemu-netctl") else { return nil }
-        let name = programOutput(netctl, ["ensure", "--subnet", subnet])?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return name?.isEmpty == false ? name : nil
+        if let bridge = HostNetworkSetup.workingBridge(forSubnet: subnet) { return bridge }
+        // Without asking for a password: nobody may be there to type it
+        guard let vmctl = Self.vmctl,
+              let answer = try? runProgram("sudo", ["-n", vmctl, "network", "ensure", "--subnet", subnet]) else {
+            return nil
+        }
+        return answer.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-}
 
-/// What a program prints; nil if it can't be started or fails.
-func programOutput(_ program: String, _ arguments: [String], showsErrors: Bool = true) -> String? {
-    let process = Process()
-    let pipe = Pipe()
-    process.executableURL = URL(fileURLWithPath: program)
-    process.arguments = arguments
-    process.standardOutput = pipe
-    if !showsErrors { process.standardError = FileHandle.nullDevice }
-    do {
-        try process.run()
-    } catch {
-        return nil
-    }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else { return nil }
-    return String(decoding: data, as: UTF8.self)
+    /// Linux: this program, to run it again as root
+    private static let vmctl = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe")
 }
