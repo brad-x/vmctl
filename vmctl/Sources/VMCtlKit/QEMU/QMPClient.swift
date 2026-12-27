@@ -26,7 +26,7 @@ final class QMPClient {
     private var received = Data()
 
     init(socket path: String, timeout: Int = 15) throws {
-        connection = try Self.connect(to: path, timeout: timeout)
+        connection = try Self.connectWhenFree(to: path, timeout: timeout)
         _ = try readLine()                  // QEMU says hello when it's our turn
         try run("qmp_capabilities")         // it wants this before any other command
     }
@@ -70,7 +70,20 @@ final class QMPClient {
         }
     }
 
-    private static func connect(to path: String, timeout: Int) throws -> FileHandle {
+    /// While QEMU serves another client, macOS refuses new ones, and Linux lets
+    /// them wait. Only when the socket is gone, QEMU is shutting down.
+    private static func connectWhenFree(to path: String, timeout: Int) throws -> FileHandle {
+        let deadline = Date().addingTimeInterval(TimeInterval(timeout))
+        while FileManager.default.fileExists(atPath: path) {
+            if let connection = try connect(to: path, timeout: timeout) { return connection }
+            guard Date() < deadline else { throw Failure.noAnswer }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        throw Failure.shuttingDown
+    }
+
+    /// nil if nobody accepts connections right now
+    private static func connect(to path: String, timeout: Int) throws -> FileHandle? {
         #if canImport(Glibc)
         let streamType = Int32(SOCK_STREAM.rawValue)
         #else
@@ -97,8 +110,7 @@ final class QMPClient {
                 sysConnect(descriptor, $0, size)
             }
         }
-        guard result == 0 else { throw Failure.shuttingDown }
-        return connection
+        return result == 0 ? connection : nil
     }
 }
 

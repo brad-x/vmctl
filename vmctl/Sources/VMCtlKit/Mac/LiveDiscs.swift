@@ -93,12 +93,6 @@ extension VMCtl {
         try saveConfig(cfg, to: url)
     }
 
-    private static func check(_ drive: Int, in drives: [OpticalDriveConfig]) throws {
-        guard drives.indices.contains(drive) else {
-            throw VMCtlError.disc("there is no optical drive \(drive) (it has \(drives.count), numbered from 0)")
-        }
-    }
-
     /// Insert a disc, in a running VM right away, and save it. Without a drive
     /// it goes into the first empty one, else into drive 0; with newDrive into
     /// an added one, which may stay empty. Returns the drive.
@@ -108,30 +102,13 @@ extension VMCtl {
         let path = try path.map { try Self.checkDisc($0) }
         var target = 0
         try await editDrives(name) { drives, cfg in
-            if newDrive || drives.isEmpty {
-                guard drives.count < VMConfig.maxOpticalDrives else {
-                    throw VMCtlError.disc("a VM can have \(VMConfig.maxOpticalDrives) optical drives at most")
-                }
-                target = drives.count
-                drives.append(OpticalDriveConfig())
-            } else if path == nil {
-                throw VMCtlError.disc("give a disc with --cdrom, or --new to add an empty drive")
-            } else if let drive {
-                try Self.check(drive, in: drives)
-                target = drive
-            } else {
-                target = drives.firstIndex { $0.path == nil } ?? 0
-            }
+            target = try drives.driveToFill(drive, newDrive: newDrive, hasDisc: path != nil)
             guard boot != true || cfg.discBootSupported else {
                 throw VMCtlError.disc("macOS guests can't boot from a disc")
             }
             if path != nil { try await changeLiveDisc(name, drive: target, path: path) }
             drives[target].path = path
-            if boot == true {
-                for i in drives.indices { drives[i].boot = i == target ? true : nil }
-            } else if boot == false {
-                drives[target].boot = nil
-            }
+            drives.setBoot(boot, drive: target)
         }
         return target
     }
@@ -142,12 +119,7 @@ extension VMCtl {
     public func ejectDisc(name: String, drive: Int? = nil) async throws -> Int {
         var target = 0
         try await editDrives(name) { drives, _ in
-            let loaded = drives.indices.filter { drives[$0].path != nil }
-            guard drive != nil || loaded.count < 2 else {
-                throw VMCtlError.disc("say which drive with --drive (0 to \(drives.count - 1))")
-            }
-            target = drive ?? loaded.first ?? 0
-            try Self.check(target, in: drives)
+            target = try drives.driveToEmpty(drive)
             try await changeLiveDisc(name, drive: target, path: nil)
             drives[target] = OpticalDriveConfig()
         }
@@ -161,7 +133,7 @@ extension VMCtl {
             throw VMCtlError.disc("stop the VM to remove a drive")
         }
         try await editDrives(name) { drives, _ in
-            try Self.check(drive, in: drives)
+            try drives.check(drive)
             drives.remove(at: drive)
         }
     }
@@ -171,16 +143,10 @@ extension VMCtl {
     @MainActor
     public func setBootDrive(name: String, drive: Int?) async throws {
         try await editDrives(name) { drives, cfg in
-            if let drive {
-                guard cfg.discBootSupported else {
-                    throw VMCtlError.disc("macOS guests can't boot from a disc")
-                }
-                try Self.check(drive, in: drives)
-                guard drives[drive].path != nil else {
-                    throw VMCtlError.disc("optical drive \(drive) is empty")
-                }
+            guard drive == nil || cfg.discBootSupported else {
+                throw VMCtlError.disc("macOS guests can't boot from a disc")
             }
-            for i in drives.indices { drives[i].boot = i == drive ? true : nil }
+            try drives.setBootDrive(drive)
         }
     }
 
