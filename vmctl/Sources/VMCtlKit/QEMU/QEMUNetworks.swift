@@ -21,22 +21,30 @@ extension QEMUCommandBuilder {
         if host.isMac && host.vmnetHelper == nil && networks.contains(where: { $0.mode != "none" }) {
             warnings.append("vmnet-helper not found: networks only work when run as root")
         }
+        try architecture.checkNumber(of: networks)
         for (number, network) in networks.enumerated() where network.mode != "none" {
             let connection = host.isMac
                 ? try macConnection(network, number: number)
                 : try linuxConnection(network, number: number)
             arguments.add("-netdev", connection)
-            arguments.addDevice("\(networkDevice),netdev=net\(number),mac=\(network.mac)")
+            addNetworkDevice(number: number, mac: network.mac)
         }
     }
 
-    private var networkDevice: String {
+    private mutating func addNetworkDevice(number: Int, mac: String) {
+        let device: String
         switch architecture {
-        case .x86: return config.machineType == nil ? "virtio-net-pci" : "ne2k_pci"
-        case .arm: return "virtio-net-pci"
-        case .powerPC: return "sungem"
-        case .m68k: return "dp83932"
+        case .x86: device = config.machineType == nil ? "virtio-net-pci" : "ne2k_pci"
+        case .arm: device = "virtio-net-pci"
+        case .powerPC: device = "sungem"
+        case .m68k:
+            // A chip on the Quadra's board. It's there already, and only has
+            // to be connected.
+            let address = architecture.macAddressInGuest(for: mac)
+            arguments.add("-net", "nic,netdev=net\(number),model=dp83932,macaddr=\(address)")
+            return
         }
+        arguments.addDevice("\(device),netdev=net\(number),mac=\(mac)")
     }
 
     // MARK: macOS
