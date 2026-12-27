@@ -100,6 +100,12 @@ public final class QEMURunner {
         if vm.config.usesHybridEngine == true, host.processor == "aarch64",
            vm.config.architectureName ?? "x86_64" == "x86_64" {
             environment["LC_HVDBT"] = "1"
+            // The engine keeps the code it has translated for the next start.
+            // Without this, all VMs would share one file and push out each
+            // other's code. It can be set already, to "0" for no file.
+            if environment["LC_HVDBT_AOT_CACHE"] == nil {
+                environment["LC_HVDBT_AOT_CACHE"] = vm.path("translations.aot")
+            }
         }
         return environment
     }

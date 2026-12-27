@@ -4,13 +4,13 @@ import Virtualization
 import ArgumentParser
 import VMCtlKit
 
-// The commands on macOS. Most are for Virtualization.framework VMs; those that
-// QEMU VMs have too pass them on to the functions in QEMUCommands.
+// What only macOS has: the commands for Virtualization.framework VMs, and what
+// the shared commands do for them.
 
 let platformCommands: [ParsableCommand.Type] = [
     Start.self, Stop.self, Reset.self, Status.self, List.self, Create.self, SetCommand.self,
-    Attach.self, Detach.self, BootDisc.self, DockerCommand.self,
-    ShowQEMUCommand.self,
+    Attach.self, Detach.self, BootDisc.self, Link.self, Screenshot.self,
+    DockerCommand.self, ShowQEMUCommand.self,
 ]
 
 func installSignalHandlers(ctl: VMCtl, name: String) {
@@ -33,41 +33,17 @@ func installSignalHandlers(ctl: VMCtl, name: String) {
 
 // MARK: - start
 
-struct Start: ParsableCommand {
-    static let configuration = CommandConfiguration(
-        abstract: "Start a VM (runs in foreground with --gui, background otherwise)")
-
-    @Argument(help: "VM name")
+/// What `vmctl start` does for a Virtualization.framework VM
+struct VirtualizationStart {
     var name: String
-
-    @Option(help: "Attach this disc image for this start only (see attach for one that stays)")
     var iso: String?
-
-    @Flag(help: "Enable GUI display (runs in foreground)")
-    var gui = false
-
-    @Flag(help: "With --gui: return once the VM runs (QEMU VMs)")
-    var detach = false
-
-    @Option(help: "Display width in pixels (implies --gui)")
+    var gui: Bool
     var displayWidth: Int?
-
-    @Option(help: "Display height in pixels (implies --gui)")
     var displayHeight: Int?
-
-    @Flag(help: .hidden)
-    var foreground = false
+    /// Run the VM in this process rather than in one in the background
+    var foreground: Bool
 
     func run() throws {
-        if let vm = try VMCtl().findQEMUVM(name) {
-            guard iso == nil, displayWidth == nil, displayHeight == nil else {
-                throw ValidationError("--iso and --display-… aren't for QEMU VMs: see attach")
-            }
-            try startQEMUVM(vm, window: gui, inBackground: !foreground && (detach || !gui))
-            return
-        }
-        guard !detach else { throw ValidationError("--detach is for QEMU VMs") }
-
         let missing = VMCtl.resolveDependencies()
         if !missing.isEmpty {
             throw VMCtlError.configError(
@@ -310,145 +286,113 @@ class CLIAppDelegate: NSObject, NSApplicationDelegate {
 
 // MARK: - stop
 
-struct Stop: ParsableCommand {
-    static let configuration = CommandConfiguration(
-        abstract: "Stop a running VM via ACPI shutdown")
+/// What `vmctl stop` does for a Virtualization.framework VM
+func stopVirtualizationVM(_ name: String, force: Bool, timeout: Int) throws {
+    let ctl = VMCtl()
+    let dir = try ctl.resolveVMDir(name)
+    let paths = ctl.vmPaths(dir)
 
-    @Argument(help: "VM name")
-    var name: String
+    guard let state = ctl.loadState(paths.state) else {
+        throw VMCtlError.vmNotRunning(name)
+    }
 
-    @Flag(help: "Force immediate poweroff (no ACPI)")
-    var force = false
+    let pid = state.host_pid
+    guard pidAlive(pid) else {
+        print("VM '\(name)' is not running (stale state, PID \(pid) dead)")
+        ctl.clearState(paths.state)
+        return
+    }
 
-    @Option(name: .customLong("timeout"),
-            help: "Seconds to wait for it to shut down before turning it off (default: 180, QEMU VMs 120)")
-    var givenTimeout: Int?
+    let action = force ? "Forcing poweroff" : "Requesting ACPI shutdown"
+    print("\(action) of \(name) (host PID \(pid))…")
 
-    func run() throws {
-        if let vm = try VMCtl().findQEMUVM(name) {
-            try stopQEMUVM(vm, force: force, timeout: givenTimeout)
-            return
-        }
-        let timeout = givenTimeout ?? 180
-        let ctl = VMCtl()
-        let dir = try ctl.resolveVMDir(name)
-        let paths = ctl.vmPaths(dir)
-
-        guard let state = ctl.loadState(paths.state) else {
-            throw VMCtlError.vmNotRunning(name)
-        }
-
-        let pid = state.host_pid
-        guard pidAlive(pid) else {
-            print("VM '\(name)' is not running (stale state, PID \(pid) dead)")
-            ctl.clearState(paths.state)
-            return
-        }
-
-        let action = force ? "Forcing poweroff" : "Requesting ACPI shutdown"
-        print("\(action) of \(name) (host PID \(pid))…")
-
-        // Try the control socket first — this tells the host process to
-        // perform a proper ACPI shutdown (or force-stop) and waits for
-        // the VM to actually stop.  The host process stays alive.
-        let clientTimeout = Double(timeout) + 15 // extra buffer for IPC
-        if VMCtl.sendStopRequest(vmDir: dir, force: force, timeout: clientTimeout) {
-            print("\(name) stopped")
-            // Clean up state file if the host cleaned it but we still see it
-            // (race window between host cleanup and our read)
-            if !pidAlive(pid), ctl.loadState(paths.state) != nil {
-                ctl.clearState(paths.state)
-            }
-            return
-        }
-
-        // Control socket unavailable (old host process, or socket error).
-        // Fall back to signals.
-        print("Control socket unavailable, falling back to signals…")
-
-        if force {
-            print("Sending SIGKILL to PID \(pid)…")
-            kill(pid_t(pid), SIGKILL)
-        } else {
-            // SIGTERM gives the host a chance to do its own cleanup
-            print("Sending SIGTERM to PID \(pid)…")
-            kill(pid_t(pid), SIGTERM)
-
-            let deadline = Date().addingTimeInterval(Double(timeout))
-            while pidAlive(pid) && Date() < deadline {
-                Thread.sleep(forTimeInterval: 1.0)
-            }
-
-            if pidAlive(pid) {
-                print("Shutdown timed out after \(timeout)s, sending SIGKILL…")
-                kill(pid_t(pid), SIGKILL)
-            }
-        }
-
-        // Wait for the process to fully exit
-        let killDeadline = Date().addingTimeInterval(10)
-        while pidAlive(pid) && Date() < killDeadline {
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-
-        // Clean up stale state
+    // Try the control socket first — this tells the host process to
+    // perform a proper ACPI shutdown (or force-stop) and waits for
+    // the VM to actually stop.  The host process stays alive.
+    let clientTimeout = Double(timeout) + 15 // extra buffer for IPC
+    if VMCtl.sendStopRequest(vmDir: dir, force: force, timeout: clientTimeout) {
+        print("\(name) stopped")
+        // Clean up state file if the host cleaned it but we still see it
+        // (race window between host cleanup and our read)
         if !pidAlive(pid), ctl.loadState(paths.state) != nil {
             ctl.clearState(paths.state)
         }
-
-        print("\(name) stopped")
+        return
     }
+
+    // Control socket unavailable (old host process, or socket error).
+    // Fall back to signals.
+    print("Control socket unavailable, falling back to signals…")
+
+    if force {
+        print("Sending SIGKILL to PID \(pid)…")
+        kill(pid_t(pid), SIGKILL)
+    } else {
+        // SIGTERM gives the host a chance to do its own cleanup
+        print("Sending SIGTERM to PID \(pid)…")
+        kill(pid_t(pid), SIGTERM)
+
+        let deadline = Date().addingTimeInterval(Double(timeout))
+        while pidAlive(pid) && Date() < deadline {
+            Thread.sleep(forTimeInterval: 1.0)
+        }
+
+        if pidAlive(pid) {
+            print("Shutdown timed out after \(timeout)s, sending SIGKILL…")
+            kill(pid_t(pid), SIGKILL)
+        }
+    }
+
+    // Wait for the process to fully exit
+    let killDeadline = Date().addingTimeInterval(10)
+    while pidAlive(pid) && Date() < killDeadline {
+        Thread.sleep(forTimeInterval: 0.5)
+    }
+
+    // Clean up stale state
+    if !pidAlive(pid), ctl.loadState(paths.state) != nil {
+        ctl.clearState(paths.state)
+    }
+
+    print("\(name) stopped")
 }
 
 // MARK: - status
 
-struct Status: ParsableCommand {
-    static let configuration = CommandConfiguration(
-        abstract: "Show VM status and network info")
+/// What `vmctl status` does for a Virtualization.framework VM
+/// - clean: remove the state that a crashed one left behind
+func showVirtualizationStatus(_ name: String, clean: Bool) throws {
+    let ctl = VMCtl()
+    let dir = try ctl.resolveVMDir(name)
+    let paths = ctl.vmPaths(dir)
+    let cfg = try ctl.loadConfig(paths.config)
 
-    @Argument(help: "VM name")
-    var name: String
+    guard let state = ctl.loadState(paths.state) else {
+        print("Status:  stopped")
+        return
+    }
 
-    @Flag(help: "Clear stale state file if VM is not running")
-    var clean = false
-
-    func run() throws {
-        if let vm = try VMCtl().findQEMUVM(name) {
-            showStatus(of: vm)
-            return
+    guard pidAlive(state.host_pid) else {
+        print("Status:  stopped")
+        if clean {
+            ctl.clearState(paths.state)
+            print("Stale state cleared")
         }
-        let ctl = VMCtl()
-        let dir = try ctl.resolveVMDir(name)
-        let paths = ctl.vmPaths(dir)
-        let cfg = try ctl.loadConfig(paths.config)
+        return
+    }
 
-        guard let state = ctl.loadState(paths.state) else {
-            print("Status:  stopped")
-            return
-        }
+    print("Status:  running")
+    print("Name:    \(cfg.vm.name)")
+    print("Host:    PID \(state.host_pid)")
+    print("Started: \(state.started_at)")
 
-        guard pidAlive(state.host_pid) else {
-            print("Status:  stopped")
-            if clean {
-                ctl.clearState(paths.state)
-                print("Stale state cleared")
-            }
-            return
-        }
-
-        print("Status:  running")
-        print("Name:    \(cfg.vm.name)")
-        print("Host:    PID \(state.host_pid)")
-        print("Started: \(state.started_at)")
-
-        for net in state.networks {
-            let ip = VMCtl.lookupIP(forMAC: net.mac) ?? "unknown"
-            let vmnetStatus = pidAlive(net.vmnet_pid) ? "running" : "dead"
-            print("  \(net.name):")
-            print("    MAC:    \(net.mac)")
-            print("    IP:     \(ip)")
-            print("    vmnet:  PID \(net.vmnet_pid) (\(vmnetStatus))")
-        }
+    for net in state.networks {
+        let ip = VMCtl.lookupIP(forMAC: net.mac) ?? "unknown"
+        let vmnetStatus = pidAlive(net.vmnet_pid) ? "running" : "dead"
+        print("  \(net.name):")
+        print("    MAC:    \(net.mac)")
+        print("    IP:     \(ip)")
+        print("    vmnet:  PID \(net.vmnet_pid) (\(vmnetStatus))")
     }
 }
 
@@ -583,10 +527,8 @@ struct Create: ParsableCommand {
     }
 }
 
-// MARK: - attach, detach, boot-disc
-
 /// Run a main-actor action from a command and wait for it.
-private func runOnMain(_ action: @escaping @MainActor () async throws -> Void) throws {
+func runOnMain(_ action: @escaping @MainActor () async throws -> Void) throws {
     var failure: Error?
     var done = false
     Task { @MainActor in
@@ -595,89 +537,6 @@ private func runOnMain(_ action: @escaping @MainActor () async throws -> Void) t
     }
     while !done { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
     if let failure { throw failure }
-}
-
-struct Attach: ParsableCommand {
-    static let configuration = CommandConfiguration(
-        abstract: "Insert a disc into an optical drive (saved; at once if the VM runs)")
-
-    @Argument(help: "VM name")
-    var name: String
-
-    @Option(help: "Disc image to insert")
-    var cdrom: String?
-
-    @Option(help: "Drive number, from 0 (default: the first empty drive, else 0)")
-    var drive: Int?
-
-    @Flag(name: .customLong("new"), help: "Add a drive for it (without --cdrom: an empty one)")
-    var newDrive = false
-
-    @Flag(inversion: .prefixedNo,
-          help: "Boot from this disc, or not (default: leave the drive's setting)")
-    var boot: Bool?
-
-    func run() throws {
-        let (name, cdrom, drive, newDrive, boot) = (self.name, self.cdrom, self.drive, self.newDrive, self.boot)
-        try runOnMain {
-            let n = try await VMCtl().insertDisc(name: name, path: cdrom, drive: drive,
-                                                 newDrive: newDrive, boot: boot)
-            let disc = cdrom.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "empty"
-            print("\(name): \(disc) in optical drive \(n)")
-        }
-    }
-}
-
-struct Detach: ParsableCommand {
-    static let configuration = CommandConfiguration(
-        abstract: "Eject a disc (saved; at once if the VM runs)")
-
-    @Argument(help: "VM name")
-    var name: String
-
-    @Option(help: "Drive number, from 0 (default: the only drive with a disc)")
-    var drive: Int?
-
-    @Flag(help: "Remove the drive too (stopped VMs)")
-    var remove = false
-
-    func run() throws {
-        let (name, drive, remove) = (self.name, self.drive, self.remove)
-        try runOnMain {
-            if remove {
-                guard let drive else { throw ValidationError("--remove needs --drive") }
-                try await VMCtl().removeDrive(name: name, drive: drive)
-                print("\(name): optical drive \(drive) removed")
-            } else {
-                let n = try await VMCtl().ejectDisc(name: name, drive: drive)
-                print("\(name): optical drive \(n) is empty")
-            }
-        }
-    }
-}
-
-struct BootDisc: ParsableCommand {
-    static let configuration = CommandConfiguration(
-        commandName: "boot-disc",
-        abstract: "Choose the optical drive to boot from (saved, used from the next start on)")
-
-    @Argument(help: "VM name")
-    var name: String
-
-    @Option(help: "Drive number, from 0")
-    var drive: Int?
-
-    @Flag(name: .customLong("none"), help: "Boot from the disk as usual")
-    var noDisc = false
-
-    func run() throws {
-        guard (drive != nil) != noDisc else { throw ValidationError("Give either --drive or --none") }
-        let (name, drive) = (self.name, self.drive)
-        try runOnMain {
-            try await VMCtl().setBootDrive(name: name, drive: drive)
-            print("\(name) boots from " + (drive.map { "the disc in optical drive \($0)" } ?? "its disk"))
-        }
-    }
 }
 
 // MARK: - set

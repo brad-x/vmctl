@@ -4,6 +4,16 @@ import VMCtlKit
 
 // Commands for QEMU VMs, on every platform
 
+/// For commands that only QEMU VMs have
+func findQEMUVM(_ name: String) throws -> QEMUVM {
+    let ctl = VMCtl()
+    if let vm = try ctl.findQEMUVM(name) { return vm }
+    if (try? ctl.resolveVMDir(name)) != nil {
+        throw VMCtlError.configError("\(name) isn't a QEMU VM")
+    }
+    throw VMCtlError.vmNotFound(name)
+}
+
 struct ShowQEMUCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "qemu-command",
@@ -16,7 +26,7 @@ struct ShowQEMUCommand: ParsableCommand {
     var gui = false
 
     func run() throws {
-        guard let vm = try VMCtl().findQEMUVM(name) else { throw VMCtlError.vmNotFound(name) }
+        let vm = try findQEMUVM(name)
         var builder = try QEMUCommandBuilder(config: vm.config, directory: vm.directory, showsWindow: gui)
         let command = try builder.build()
 
@@ -39,11 +49,47 @@ struct Reset: ParsableCommand {
     var name: String
 
     func run() throws {
-        guard let vm = try VMCtl().findQEMUVM(name) else {
-            throw VMCtlError.configError("\(name) isn't a QEMU VM")
-        }
+        let vm = try findQEMUVM(name)
         try vm.reset()
         print("\(vm.name) restarted")
+    }
+}
+
+struct Link: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Connect or disconnect a running QEMU VM's network, like its cable (not saved)")
+
+    enum Position: String, EnumerableFlag { case up, down }
+
+    @Argument(help: "VM name")
+    var name: String
+
+    @Option(help: "Number of the network interface, from 0")
+    var nic = 0
+
+    @Flag(help: "Connect or disconnect it")
+    var position: Position
+
+    func run() throws {
+        let vm = try findQEMUVM(name)
+        try vm.setLink(ofNetwork: nic, up: position == .up)
+        print("\(vm.name): net\(nic) \(position == .up ? "connected" : "disconnected")")
+    }
+}
+
+struct Screenshot: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Save what a running QEMU VM's screen shows as a PNG")
+
+    @Argument(help: "VM name")
+    var name: String
+
+    @Option(name: .shortAndLong, help: "PNG file to write")
+    var output: String
+
+    func run() throws {
+        let path = NSString(string: output).expandingTildeInPath
+        try findQEMUVM(name).saveScreenshot(to: URL(fileURLWithPath: path))
     }
 }
 
@@ -114,7 +160,7 @@ private func startInBackground(_ vm: QEMUVM, window: Bool) throws {
     throw VMCtlError.startFailed(vm.name, "\n" + messages.joined(separator: "\n") + "\nLog: \(log.path)")
 }
 
-func stopQEMUVM(_ vm: QEMUVM, force: Bool, timeout: Int?) throws {
+func stopQEMUVM(_ vm: QEMUVM, force: Bool, timeout: Int) throws {
     if force {
         try vm.turnOff()
         _ = vm.waitUntilStopped(timeout: 30)
@@ -122,7 +168,7 @@ func stopQEMUVM(_ vm: QEMUVM, force: Bool, timeout: Int?) throws {
         return
     }
     print("Asking \(vm.name) to shut down…")
-    let shutDown = try vm.stop(timeout: TimeInterval(timeout ?? 120))
+    let shutDown = try vm.stop(timeout: TimeInterval(timeout))
     print(shutDown ? "\(vm.name) stopped" : "\(vm.name) didn't shut down in time and was turned off")
 }
 
@@ -135,6 +181,7 @@ func showStatus(of vm: QEMUVM) {
     print("Name:    \(vm.name)")
     print("Kind:    QEMU, \(vm.config.architectureName ?? "x86_64")")
     for (number, network) in (vm.config.networks ?? []).enumerated() {
-        print("  net\(number): \(network.mode) \(network.subnet ?? network.bridge ?? ""), MAC \(network.mac)")
+        let cable = vm.disconnectedNetworks.contains(number) ? ", disconnected" : ""
+        print("  net\(number): \(network.mode) \(network.subnet ?? network.bridge ?? ""), MAC \(network.mac)\(cable)")
     }
 }

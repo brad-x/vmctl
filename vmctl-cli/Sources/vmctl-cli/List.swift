@@ -148,7 +148,7 @@ struct List: ParsableCommand {
             name: vm.directory.lastPathComponent, dir: vm.directory.path, status: status, pid: pid,
             started_at: nil, cpus: vm.config.cpuCount, memory_mb: memory,
             interfaces: interfaces, shared_folders: nil, folder: VMCtl.folder(of: vm.directory),
-            cdroms: vm.config.opticalDrives, cdromBootSupported: vm.config.architectureName != "m68k",
+            cdroms: vm.config.opticalDrives, cdromBootSupported: vm.discBootSupported,
             kind: "qemu")
     }
 }

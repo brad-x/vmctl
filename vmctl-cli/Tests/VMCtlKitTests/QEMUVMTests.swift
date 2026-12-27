@@ -81,6 +81,20 @@ final class QEMUVMTests: XCTestCase {
         XCTAssertEqual(vm.state, .stopped)
     }
 
+    /// A QEMU that is busy with another client isn't one that shuts down.
+    func testControlSocketThatIsBusyOrGone() throws {
+        let vm = try vm("Gentoo")
+        let socket = vm.path("qmp.sock")
+        XCTAssertThrowsError(try QMPClient(socket: socket, timeout: 1)) { error in
+            guard case QMPClient.Failure.shuttingDown = error else { return XCTFail("\(error)") }
+        }
+        // There, but nobody accepts connections
+        FileManager.default.createFile(atPath: socket, contents: nil)
+        XCTAssertThrowsError(try QMPClient(socket: socket, timeout: 1)) { error in
+            guard case QMPClient.Failure.noAnswer = error else { return XCTFail("\(error)") }
+        }
+    }
+
     func testVirtiofsOptions() throws {
         try addVM("shares", settings: """
               MEMORY_SIZE_MB: 1G
