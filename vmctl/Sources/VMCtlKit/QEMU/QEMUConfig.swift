@@ -93,6 +93,13 @@ public struct QEMUNetwork: Decodable {
     enum CodingKeys: String, CodingKey {
         case mode = "MODE", subnet = "SUBNET", bridge = "BRIDGE", mac = "MAC"
     }
+
+    public init(mode: String, subnet: String? = nil, bridge: String? = nil, mac: String) {
+        self.mode = mode
+        self.subnet = subnet
+        self.bridge = bridge
+        self.mac = mac
+    }
 }
 
 /// A folder of this computer that the guest can mount by its tag.
@@ -136,11 +143,20 @@ public struct QEMUOpticalDrive: Decodable {
 }
 
 /// The kinds of computer vmctl can emulate, by QEMU's names.
-public enum QEMUArchitecture: String {
+public enum QEMUArchitecture: String, CaseIterable {
     case x86 = "x86_64"
     case arm = "aarch64"
     case powerPC = "ppc"
     case m68k
+
+    /// The most CPUs a computer of this kind can have; nil if there's no
+    /// limit to think of
+    public var maximumCPUs: Int? {
+        switch self {
+        case .x86, .arm: return nil
+        case .powerPC, .m68k: return 1
+        }
+    }
 }
 
 // MARK: - Values to use

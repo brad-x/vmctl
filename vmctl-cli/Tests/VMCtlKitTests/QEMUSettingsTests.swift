@@ -12,6 +12,7 @@ final class QEMUSettingsTests: XCTestCase {
         try addVM("""
             VM:
               UUID: 1234
+              NAME: test
               CPU_TOPOLOGY: '4'
               SOMETHING_NEW:
                 A:
@@ -110,5 +111,161 @@ final class QEMUSettingsTests: XCTestCase {
         _ = try vm.insertDisc(disc("a.iso"), drive: nil, newDrive: false, boot: nil)
         XCTAssertEqual(try drives.first?.path, disc("a.iso"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("test/test.yml").path))
+    }
+
+    // MARK: Creating and changing
+
+    /// Settings for a VM without disks, so that no qemu-img is needed
+    private func settings(_ architecture: QEMUArchitecture) -> QEMUSettings {
+        var settings = QEMUSettings()
+        settings.architecture = architecture
+        settings.memorySize = "2G"
+        settings.cpuTopology = "2"
+        return settings
+    }
+
+    private func create(_ name: String, _ settings: QEMUSettings) throws -> QEMUVM {
+        try VMCtl().createQEMUVM(name, settings) { _ in }
+    }
+
+    func testCreateAndChange() throws {
+        var new = settings(.powerPC)
+        new.networks = try QEMUNetwork.list(from: ["mode=shared,subnet=10.40.0.0/24"])
+        new.gpu = "A GPU"
+        new.usbTablet = true
+        let created = try create("Macs/Old/G4", new)
+        XCTAssertEqual(created.config.memorySize, "2G")
+        XCTAssertEqual(created.config.cpuCount, 2)
+        XCTAssertNotNil(UUID(uuidString: created.config.uuid))
+        XCTAssertNotNil(created.config.vncDisplay.flatMap { Int($0) })
+        XCTAssertThrowsError(try create("Macs/Old/G4", new), "it exists")
+        XCTAssertThrowsError(try create("Macs/Old/G4/inside", new), "it's inside a VM")
+
+        // The same network keeps its MAC address, and a new one gets another
+        var changes = QEMUSettings()
+        changes.networks = try QEMUNetwork.list(
+            from: ["mode=bridged,bridge=en0,mac=52:54:00:00:00:01", "mode=shared,subnet=10.40.0.0/24",
+                   "mode=shared,subnet=10.40.0.0/24"],
+            existing: created.config.networks ?? [])
+        changes.gpu = ""
+        changes.opticalDrives = [OpticalDriveConfig(path: disc("a.iso"), boot: true), OpticalDriveConfig()]
+        try created.change(changes) { _ in }
+
+        let config = try VMCtl().loadQEMUConfig("Macs/Old/G4")
+        let macs = config.networks?.map(\.mac) ?? []
+        XCTAssertEqual(macs.first, "52:54:00:00:00:01")
+        XCTAssertEqual(macs[1], created.config.networks?.first?.mac)
+        XCTAssertEqual(Set(macs).count, 3)
+        XCTAssertNil(config.gpu, "an empty text removes it")
+        XCTAssertEqual(config.usbTablet, true, "what isn't given stays")
+        XCTAssertEqual(config.opticalDrives.map(\.boot), [true, false])
+        XCTAssertEqual(config.uuid, created.config.uuid)
+    }
+
+    func testDisks() throws {
+        var settings = settings(.powerPC)
+        settings.disks = [QEMUDisk(name: "root")]
+        XCTAssertThrowsError(try create("a", settings), "a new disk needs a size")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("a").path),
+                       "nothing is left of it")
+
+        // A disk that is there already is used as it is
+        let directory = home.appendingPathComponent("a")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try "disk".write(to: directory.appendingPathComponent("root"), atomically: true, encoding: .utf8)
+        let vm = try create("a", settings)
+        XCTAssertEqual(vm.config.disks, ["root"])
+
+        settings.disks = []
+        try vm.change(settings) { _ in }
+        XCTAssertEqual(try VMCtl().loadQEMUConfig("a").disks, [])
+        XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("root"), encoding: .utf8), "disk")
+    }
+
+    func testImpossibleSettings() throws {
+        func check(_ reason: String, _ change: (inout QEMUSettings) throws -> Void) {
+            var settings = settings(.powerPC)
+            XCTAssertThrowsError(try { try change(&settings); _ = try create("bad", settings) }(), reason)
+        }
+        check("memory") { $0.memorySize = "lots" }
+        check("firmware") { $0.firmwareType = "coreboot" }
+        check("clock") { $0.clock = "UTC+1" }
+        check("USB") { $0.usbVersion = "4" }
+        check("subnet") { $0.networks = try QEMUNetwork.list(from: ["mode=shared,subnet=10.0.0.5/24"]) }
+        check("no bridge") { $0.networks = try QEMUNetwork.list(from: ["mode=bridged"]) }
+        check("mode") { $0.networks = try QEMUNetwork.list(from: ["mode=magic"]) }
+        check("typing mistake") { $0.networks = try QEMUNetwork.list(from: ["mode=shared,sbunet=10.0.0.0/24"]) }
+        check("no folder") { $0.shares = try QEMUShare.list(from: ["tag=a,path=/nowhere"]) }
+        check("tag") { $0.shares = try QEMUShare.list(from: ["tag=a b,path=/tmp"]) }
+        check("same tags") { $0.shares = try QEMUShare.list(from: ["tag=a,path=/tmp", "tag=a,path=/usr"]) }
+        check("9p has no users") { $0.shares = try QEMUShare.list(from: ["tag=a,path=/tmp,guest_uid=1"]) }
+        check("same disks") { $0.disks = [QEMUDisk(name: "a", size: "1G"), QEMUDisk(name: "a", size: "1G")] }
+        check("two to boot from") {
+            $0.opticalDrives = [OpticalDriveConfig(path: "/a", boot: true), OpticalDriveConfig(path: "/b", boot: true)]
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("bad").path))
+        for name in ["", "/a", "a/", "a//b", "../a", ".a", " a", "a/b ", "a\tb"] {
+            XCTAssertThrowsError(try create(name, settings(.powerPC)), name)
+        }
+    }
+
+    func testDiskSpecs() throws {
+        XCTAssertEqual(try QEMUDisk(spec: "root"), QEMUDisk(name: "root"))
+        XCTAssertEqual(try QEMUDisk(spec: "root:64G"), QEMUDisk(name: "root", size: "64G"))
+        XCTAssertEqual(try QEMUDisk(spec: "name=a:b,size=1G"), QEMUDisk(name: "a:b", size: "1G"))
+        XCTAssertThrowsError(try QEMUDisk(spec: "size=1G"))
+    }
+
+    /// qemuctl wrote the name down too, which would be wrong after moving.
+    func testMovingRemovesNAME() throws {
+        try vm.move(to: "test2")
+        let text = try String(contentsOf: home.appendingPathComponent("test2/vm.yml"), encoding: .utf8)
+        XCTAssertFalse(text.contains("NAME"), text)
+        XCTAssertTrue(text.contains("SOMETHING_NEW"), text)
+    }
+
+    // MARK: Folders and moving
+
+    func testMoving() throws {
+        _ = try create("Linux/Gentoo", settings(.powerPC))
+        _ = try create("Other", settings(.powerPC))
+        XCTAssertThrowsError(try vm(at: "Linux/Gentoo").move(to: "Other"), "it exists")
+        XCTAssertThrowsError(try vm(at: "Linux/Gentoo").move(to: "Other/Gentoo"), "Other is a VM")
+        try vm(at: "Linux/Gentoo").move(to: "Old/Linux/gentoo")
+        try vm(at: "Old/Linux/gentoo").move(to: "Old/Linux/Gentoo")     // only the case
+        XCTAssertEqual(VMCtl.scan().folders, ["Old", "Old/Linux"], "the empty folder is gone")
+
+        XCTAssertThrowsError(try VMCtl.moveFolder("Old", to: "Old/Older"))
+        XCTAssertThrowsError(try VMCtl.moveFolder("Other", to: "Another"), "a VM isn't a folder")
+        XCTAssertThrowsError(try VMCtl.removeFolder("Old/Linux"), "it isn't empty")
+        try VMCtl.moveFolder("Old/Linux", to: "New")
+        XCTAssertEqual(try vm(at: "New/Gentoo").config.memorySize, "2G")
+
+        try VMCtl.makeFolder("Empty/Inside")
+        XCTAssertThrowsError(try VMCtl.makeFolder("Empty"))
+        XCTAssertThrowsError(try VMCtl.makeFolder("Other/Folder"))
+        try VMCtl.removeFolder("Empty/Inside")
+        XCTAssertEqual(VMCtl.scan().folders, ["Empty", "New"])
+    }
+
+    private func vm(at path: String) throws -> QEMUVM {
+        try XCTUnwrap(try VMCtl().findQEMUVM(path))
+    }
+
+    // MARK: Choices
+
+    func testCPUModels() {
+        let help = """
+            Available CPUs:
+              Haswell               (alias configured by machine type)
+              Haswell-v1            Intel Core Processor (Haswell)
+              max                   Enables all features
+              g4                    PVR 000c0209
+
+            Recognized CPUID flags:
+              3dnow
+            """
+        XCTAssertEqual(QEMUChoices.cpuModels(fromHelp: help).map(\.label),
+                       ["Haswell", "max  Enables all features", "g4"])
     }
 }

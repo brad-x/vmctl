@@ -4,6 +4,15 @@ import VMCtlKit
 
 // MARK: - Entry Point
 
+/// The commands that every platform has
+let sharedCommands: [ParsableCommand.Type] = [
+    Start.self, Stop.self, Reset.self, Status.self, List.self,
+    Create.self, SetCommand.self, Move.self,
+    Attach.self, Detach.self, BootDisc.self, Link.self, Screenshot.self,
+    Folders.self, MakeFolder.self, RemoveFolder.self, MoveFolder.self,
+    Options.self, ShowQEMUCommand.self,
+]
+
 struct VMCtlCLI: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "vmctl",

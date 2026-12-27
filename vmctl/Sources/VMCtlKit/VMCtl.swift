@@ -105,40 +105,6 @@ public class VMCtl {
         }
     }
 
-    // Folders, for when qemuctl (which also renames its VMs) isn't installed
-
-    public static func makeFolder(_ path: String) throws {
-        let url = vmctlHome.appendingPathComponent(path)
-        guard !FileManager.default.fileExists(atPath: url.path) else {
-            throw VMCtlError.configError("\(path) already exists")
-        }
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    }
-
-    public static func removeFolder(_ path: String) throws {
-        guard scan().folders.contains(path) else { throw VMCtlError.configError("\(path) is not a folder") }
-        let url = vmctlHome.appendingPathComponent(path)
-        let left = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
-        guard left.allSatisfy({ $0 == ".DS_Store" }) else {
-            throw VMCtlError.configError("\(path) is not empty")
-        }
-        try FileManager.default.removeItem(at: url)
-    }
-
-    public static func moveFolder(_ path: String, to new: String) throws {
-        guard scan().folders.contains(path) else { throw VMCtlError.configError("\(path) is not a folder") }
-        guard !(new + "/").hasPrefix(path + "/") else {
-            throw VMCtlError.configError("cannot move \(path) into itself")
-        }
-        let target = vmctlHome.appendingPathComponent(new)
-        guard !FileManager.default.fileExists(atPath: target.path) else {
-            throw VMCtlError.configError("\(new) already exists")
-        }
-        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
-                                                withIntermediateDirectories: true)
-        try FileManager.default.moveItem(at: vmctlHome.appendingPathComponent(path), to: target)
-    }
-
     public func vmPaths(_ dir: URL) -> VMPaths {
         let macDir = dir.appendingPathComponent("mac_addrs")
         try? FileManager.default.createDirectory(at: macDir, withIntermediateDirectories: true)
