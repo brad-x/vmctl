@@ -1,8 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// What the optical drives section does to a VM: qemuctl for QEMU, VMCtl for
-/// Virtualization. Each change is saved, and made at once if the VM runs.
+/// What the optical drives section does to a VM. Each change is saved, and made at once if the VM runs.
 struct OpticalDriveActions {
     let insert: (_ drive: Int, _ path: String) async throws -> Void
     let eject: (_ drive: Int) async throws -> Void

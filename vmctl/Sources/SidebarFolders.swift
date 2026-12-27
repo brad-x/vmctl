@@ -9,13 +9,13 @@ protocol FolderedVM: Identifiable {
     var isRunning: Bool { get }
 }
 
-extension QEMUVMInfo: FolderedVM { var sortName: String { leafName } }
+extension QEMUVMEntry: FolderedVM { var sortName: String { leafName } }
 extension VMEntry: FolderedVM { var sortName: String { name } }
 
 /// A sidebar VM of either kind.
 enum SidebarVM: FolderedVM {
     case vz(VMEntry)
-    case qemu(QEMUVMInfo)
+    case qemu(QEMUVMEntry)
 
     /// Prefixed: the two kinds may share a name.
     var id: String {
@@ -48,13 +48,12 @@ enum SidebarVM: FolderedVM {
 enum Hypervisor {
     case vz, docker, hvf, hvdbt, tcg
 
-    /// qemuctl asks for `-accel hvf -accel tcg`, and QEMU takes HVF only
-    /// for the Mac's own architecture; the hvdbt engine runs x86 on Apple
-    /// silicon when HVDBT_ENGINE is on.
-    init(_ vm: QEMUVMInfo) {
-        if vm.architecture == Host.architecture || (!Host.isAppleSilicon && vm.architecture == "i386") {
+    /// QEMU can use Hypervisor.framework only for the Mac's own
+    /// architecture; the hvdbt engine runs x86 on Apple silicon.
+    init(_ vm: QEMUVMEntry) {
+        if vm.architecture == Host.architecture.rawValue {
             self = .hvf
-        } else if vm.hvdbtApplies && vm.bool("HVDBT_ENGINE") {
+        } else if vm.hybridEngineApplies && vm.config.usesHybridEngine == true {
             self = .hvdbt
         } else {
             self = .tcg
@@ -146,9 +145,7 @@ struct FolderNode<VM: FolderedVM>: Identifiable {
     }
 }
 
-/// Folder and move actions for VMs of both kinds. Folder changes go through
-/// qemuctl when it's installed (it renames its VMs along with their folders);
-/// VMCtlKit does them otherwise.
+/// Folder and move actions for VMs of both kinds
 @MainActor
 struct VMLibrary {
     let manager: VMManager
@@ -175,51 +172,29 @@ struct VMLibrary {
         return set
     }
 
-    private func runs(in folder: String) -> Bool {
-        func inside(_ f: String?) -> Bool { f.map { $0 == folder || $0.hasPrefix(folder + "/") } ?? false }
-        return manager.vms.contains { $0.isRunning && inside($0.folder) }
-            || qemu.vms.contains { $0.isRunning && inside($0.folder) }
-    }
-
+    /// Change something under ~/.vmctl and show the result, or why it didn't
+    /// work. Returns whether it did.
     @discardableResult
-    private func folderChange(_ label: String, qemuctl: @escaping () async throws -> Void,
-                              native: () throws -> Void) async -> Bool {
-        var done = false
-        if qemu.available {
-            await qemu.perform(label, settle: 0) {
-                try await qemuctl()
-                done = true
-            }
-        } else {
-            do {
-                try native()
-                done = true
-            } catch {
-                manager.lastError = error.localizedDescription
-            }
-        }
+    private func change(_ action: () throws -> Void) async -> Bool {
+        var problem: String?
+        do { try action() } catch { problem = error.localizedDescription }
         await manager.refresh()
-        return done
+        await qemu.refresh()
+        if let problem { manager.lastError = problem }      // refreshing clears it
+        return problem == nil
     }
 
     func makeFolder(_ path: String) async {
-        await folderChange(path, qemuctl: { try await QEMUCtl.makeFolder(path) },
-                           native: { try VMCtl.makeFolder(path) })
+        await change { try VMCtl.makeFolder(path) }
     }
 
     func removeFolder(_ path: String) async {
-        await folderChange(path, qemuctl: { try await QEMUCtl.removeFolder(path) },
-                           native: { try VMCtl.removeFolder(path) })
+        await change { try VMCtl.removeFolder(path) }
     }
 
     /// Move or rename a folder; refused while any VM in it runs.
     func moveFolder(_ path: String, to target: String) async {
-        if runs(in: path) {
-            manager.lastError = "\(path) has running VMs: stop them before moving it"
-            return
-        }
-        if await folderChange(path, qemuctl: { try await QEMUCtl.moveFolder(path, to: target) },
-                              native: { try VMCtl.moveFolder(path, to: target) }) {
+        if await change({ try VMCtl.moveFolder(path, to: target) }) {
             qemu.onMoved?(path, target)
         }
     }
@@ -228,13 +203,10 @@ struct VMLibrary {
     func renameVM(_ vm: SidebarVM, to newName: String) async {
         switch vm {
         case .vz(let entry):
-            do {
+            await change {
                 try VMCtl().rename(name: entry.name, to: newName)
                 if manager.selectedVM == entry.name { manager.selectedVM = newName }
-            } catch {
-                manager.lastError = error.localizedDescription
             }
-            await manager.refresh()
         case .qemu(let entry):
             let target = entry.folder.map { $0 + "/" + newName } ?? newName
             guard target != entry.name else { return }
@@ -242,13 +214,8 @@ struct VMLibrary {
                 qemu.lastError = "\(entry.name) is running: stop it before renaming it"
                 return
             }
-            var moved = false
-            await qemu.perform(entry.name, settle: 0) {
-                try await QEMUCtl.moveVM(entry.name, to: target)
-                moved = true
-            }
+            await qemu.move(entry.name, to: target)
             await manager.refresh()
-            if moved { qemu.onMoved?(entry.name, target) }
         }
     }
 
@@ -256,12 +223,7 @@ struct VMLibrary {
     func move(_ item: String, into folder: String) async {
         if item.hasPrefix(Self.vzPrefix) {
             let name = String(item.dropFirst(Self.vzPrefix.count))
-            do {
-                try VMCtl().move(name: name, toFolder: folder)
-            } catch {
-                manager.lastError = error.localizedDescription
-            }
-            await manager.refresh()
+            await change { try VMCtl().move(name: name, toFolder: folder) }
             return
         }
         let isFolder = item.hasPrefix(Self.folderPrefix)
@@ -277,13 +239,8 @@ struct VMLibrary {
             qemu.lastError = "\(path) is running: stop it before moving it"
             return
         }
-        var moved = false
-        await qemu.perform(path, settle: 0) {
-            try await QEMUCtl.moveVM(path, to: target)
-            moved = true
-        }
+        await qemu.move(path, to: target)
         await manager.refresh()
-        if moved { qemu.onMoved?(path, target) }
     }
 }
 

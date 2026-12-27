@@ -45,6 +45,16 @@ final class QEMUVMTests: XCTestCase {
         XCTAssertEqual(try vm("a").config.cpuCount, 4)
         XCTAssertEqual(try vm("b").config.cpuCount, 8)
         XCTAssertEqual(try vm("Gentoo").config.cpuCount, 1)
+        try addVM("c", settings: "  CPU_TOPOLOGY: sockets=1,cores=4,threads=2\n")
+        XCTAssertEqual(try vm("c").config.cpuCount, 8)
+    }
+
+    func testMemory() throws {
+        for (text, megabytes) in [("2048", 2048), ("512M", 512), ("4G", 4096), ("1.5g", 1536), ("2048K", 2)] {
+            try addVM("memory", settings: "  MEMORY_SIZE_MB: \(text)\n")
+            XCTAssertEqual(try vm("memory").config.memoryMB, megabytes, text)
+        }
+        XCTAssertNil(try vm("Gentoo").config.memoryMB)
     }
 
     /// The PID file of a QEMU that crashed is still there, but not locked.

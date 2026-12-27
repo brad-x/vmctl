@@ -3,10 +3,9 @@ import UniformTypeIdentifiers
 
 // MARK: - Sidebar rows
 
-/// A QEMU VM in the sidebar: leaf name, with its qemuctl folder
-/// ("Classic" for "Classic/MacOS_9") underneath.
+/// A QEMU VM in the sidebar: its name without the folder.
 struct QEMUSidebarRow: View {
-    let vm: QEMUVMInfo
+    let vm: QEMUVMEntry
     @ObservedObject var qemu: QEMUManager
     /// Asks for a new name (the sidebar's prompt)
     var rename: () -> Void = {}
@@ -39,13 +38,13 @@ struct QEMUSidebarRow: View {
                     Label("Stop", systemImage: "stop.fill")
                 }
                 Button {
-                    Task { await qemu.hardStop(vm.name) }
+                    Task { await qemu.turnOff(vm.name) }
                 } label: {
                     Label("Poweroff (Hard)", systemImage: "bolt.slash")
                 }
             } else {
                 Button {
-                    Task { await qemu.start(vm.name, gui: true) }
+                    Task { await qemu.start(vm.name, window: true) }
                 } label: {
                     Label("Start", systemImage: "play.fill")
                 }
@@ -58,7 +57,7 @@ struct QEMUSidebarRow: View {
             }
             .disabled(vm.isRunning)
             Button {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: vm.dir)])
+                NSWorkspace.shared.activateFileViewerSelecting([vm.vm.directory])
             } label: {
                 Label("Show in Finder", systemImage: "folder")
             }
@@ -69,7 +68,7 @@ struct QEMUSidebarRow: View {
 // MARK: - Detail
 
 struct QEMUDetailView: View {
-    let vm: QEMUVMInfo
+    let vm: QEMUVMEntry
     @ObservedObject var qemu: QEMUManager
 
     @State private var enableGUI = true
@@ -80,7 +79,7 @@ struct QEMUDetailView: View {
     @State private var editDisplay = ""
     @State private var editGraphics = ""
     @State private var editGLDevice = ""
-    @State private var options: QEMUOptions?
+    @State private var options: QEMUChoices?
     @State private var graphicsOther = false
     @State private var preview: NSImage?
     @State private var hasInitialized = false
@@ -106,21 +105,22 @@ struct QEMUDetailView: View {
     }
     struct EditShare: Identifiable, Equatable {
         let id = UUID()
-        var share: QEMUVMInfo.Share
+        var share: QEMUShare
         static func == (a: EditShare, b: EditShare) -> Bool { a.share == b.share }
     }
 
     private var savedNets: [EditNet] {
-        vm.networks.map { EditNet(mode: $0.mode, value: ($0.mode == "bridged" ? $0.bridge : $0.subnet) ?? "",
-                                  mac: $0.mac) }
+        (vm.config.networks ?? []).map {
+            EditNet(mode: $0.mode, value: ($0.mode == "bridged" ? $0.bridge : $0.subnet) ?? "", mac: $0.mac)
+        }
     }
-    private var savedDisks: [EditDisk] { vm.disks.map { EditDisk(name: $0, size: nil) } }
-    private var savedShares: [EditShare] { vm.shareEntries.map { EditShare(share: $0) } }
+    private var savedDisks: [EditDisk] { (vm.config.disks ?? []).map { EditDisk(name: $0, size: nil) } }
+    private var savedShares: [EditShare] { (vm.config.shares ?? []).map { EditShare(share: $0) } }
 
     private var isBusy: Bool { qemu.actionInProgress == vm.name }
 
     /// Whether the running VM has a QEMU window (a regular app process);
-    /// started without -g it has only the VNC console.
+    /// started without one it has only the VNC console.
     private var runningWithWindow: Bool {
         guard let pid = vm.pid,
               let app = NSRunningApplication(processIdentifier: pid_t(pid)) else { return false }
@@ -133,49 +133,47 @@ struct QEMUDetailView: View {
         guard !hasInitialized else { return }
         hasInitialized = true
         enableGUI = UserDefaults.standard.object(forKey: guiDefaultsKey) as? Bool ?? true
-        editMemory = vm.string("MEMORY_SIZE_MB") ?? ""
-        editCPUType = vm.string("CPU_TYPE") ?? ""
+        editMemory = vm.config.memorySize ?? ""
+        editCPUType = vm.config.cpuType ?? ""
         editingCustomCPU = false
-        editTopology = vm.string("CPU_TOPOLOGY") ?? ""
-        editDisplay = vm.string("DISPLAY_TYPE") ?? ""
-        editGraphics = vm.string("GRAPHICS_DRIVER") ?? ""
-        editGLDevice = vm.string("GL_DEVICE") ?? ""
+        editTopology = vm.config.cpuTopology ?? ""
+        editDisplay = vm.config.displayType ?? ""
+        editGraphics = vm.config.graphicsDevice ?? ""
+        editGLDevice = vm.config.gpu ?? ""
         editNets = savedNets
         editDisks = savedDisks
         editShares = savedShares
     }
 
-    /// Save one setting with `qemuctl edit`.
-    private func save(_ flags: [String]) {
-        Task { await qemu.perform(vm.name, settle: 0) { try await QEMUCtl.edit(vm.name, flags) } }
+    /// Save the settings that `change` sets.
+    private func save(_ change: (inout QEMUSettings) -> Void) {
+        var settings = QEMUSettings()
+        change(&settings)
+        Task { await qemu.perform(vm.name) { try $0.change(settings) { _ in } } }
     }
 
-    private var graphicsIsGL: Bool {
-        let name = editGraphics.split(separator: ",").first.map(String.init) ?? ""
-        return name.hasSuffix("-gl") || name.contains("-gl-")
-    }
+    private var graphicsIsGL: Bool { QEMUConfig.uses3D(graphicsDevice: editGraphics) }
 
     /// Window settings apply: the next start opens a window, or the running
     /// VM has one.
     private var showsWindow: Bool { vm.isRunning ? runningWithWindow : enableGUI }
 
-    /// qemuctl's VNC console: VNC_PORT is the display number (port 5900+N).
     private var vncDescription: String {
-        guard let port = vm.string("VNC_PORT"), let n = Int(port) else { return "VNC console" }
-        return "localhost:\(5900 + n)  (display :\(n))"
+        guard let port = vm.config.vncPort else { return "VNC console" }
+        return "localhost:\(port)  (display :\(port - 5900))"
     }
 
     private var firmwareName: String {
         switch vm.architecture {
         case "ppc", "ppc64": return "OpenBIOS"
         case "m68k": return "Macintosh ROM"
-        default: return vm.string("FIRMWARE_TYPE") == "bios" ? "BIOS" : "UEFI"
+        default: return vm.config.firmwareType == "bios" ? "BIOS" : "UEFI"
         }
     }
 
-    /// Secure Boot and TPM: UEFI x86_64 and aarch64 VMs (as qemuctl).
+    /// Secure Boot and TPM: UEFI x86_64 and aarch64 VMs.
     private var firmwareOptionsApply: Bool {
-        vm.string("FIRMWARE_TYPE") != "bios"
+        vm.config.firmwareType != "bios"
             && (vm.architecture == "x86_64" || vm.architecture == "aarch64")
     }
 
@@ -196,7 +194,7 @@ struct QEMUDetailView: View {
         if parts.isEmpty { parts = ["cocoa"] }
         parts = [parts[0]] + parts.dropFirst().filter { !$0.hasPrefix(key + "=") } + [key + "=" + value]
         editDisplay = parts.joined(separator: ",")
-        save(["--display_type", editDisplay])
+        save { $0.displayType = editDisplay }
     }
 
     /// Retina is on unless retina=off (QEMU's cocoa display); the cursor
@@ -205,12 +203,12 @@ struct QEMUDetailView: View {
     private var cursorShown: Bool { displayOption("show-cursor") == "on" }
 
     private func loadOptions() async {
-        let loaded = await QEMUCtl.options(vm.name)
+        guard let architecture = try? vm.config.architecture() else { return }
+        let program = vm.config.customBinary
+        let loaded = await inBackground { QEMUChoices(for: architecture, program: program) }
         options = loaded
-        if let loaded {
-            graphicsOther = !editGraphics.isEmpty
-                && !loaded.graphicsDrivers.contains { $0.value == editGraphics }
-        }
+        graphicsOther = !editGraphics.isEmpty
+            && !loaded.graphicsDevices.contains { $0.value == editGraphics }
     }
 
     var body: some View {
@@ -236,8 +234,8 @@ struct QEMUDetailView: View {
                 DetailColumns {
                     if vm.isRunning {
                         previewSection
-                        VMUsageSection(id: vm.id, isRunning: true, vcpus: vm.vcpuCount,
-                                       memoryMB: vm.memoryMB)
+                        VMUsageSection(id: vm.id, isRunning: true, vcpus: vm.config.cpuCount,
+                                       memoryMB: vm.config.memoryMB)
                     }
                     instanceSection
                     bootSection
@@ -256,13 +254,13 @@ struct QEMUDetailView: View {
         .onAppear { initFields() }
         .onChange(of: vm.name) { _ in hasInitialized = false; initFields(); preview = nil }
         .task(id: vm.name) { await loadOptions() }
-        .task(id: "\(vm.name)-\(vm.isRunning)") { await previewLoop() }
+        .task(id: "\(vm.name)-\(vm.state)") { await previewLoop() }
         .alert(confirmSecureBoot == true ? "Turn on Secure Boot?" : "Turn off Secure Boot?",
                isPresented: Binding(get: { confirmSecureBoot != nil },
                                     set: { if !$0 { confirmSecureBoot = nil } })) {
             Button("Cancel", role: .cancel) { confirmSecureBoot = nil }
             Button(confirmSecureBoot == true ? "Turn On" : "Turn Off") {
-                if let on = confirmSecureBoot { save([on ? "--secure_boot" : "--no-secure_boot"]) }
+                if let on = confirmSecureBoot { save { $0.secureBoot = on } }
                 confirmSecureBoot = nil
             }
         } message: {
@@ -286,7 +284,7 @@ struct QEMUDetailView: View {
 
                 Menu {
                     Button("Reset") { Task { await qemu.reset(vm.name) } }
-                    Button("Poweroff (Hard)") { Task { await qemu.hardStop(vm.name) } }
+                    Button("Poweroff (Hard)") { Task { await qemu.turnOff(vm.name) } }
                 } label: {
                     Label("Stop", systemImage: "stop.fill")
                         .frame(minWidth: 70)
@@ -295,10 +293,10 @@ struct QEMUDetailView: View {
                 }
                 .controlSize(.large)
                 .fixedSize()
-                .disabled(isBusy)
+                .disabled(isBusy || vm.isShuttingDown)
             } else {
                 Button {
-                    Task { await qemu.start(vm.name, gui: enableGUI) }
+                    Task { await qemu.start(vm.name, window: enableGUI) }
                 } label: {
                     Label("Start", systemImage: "play.fill")
                         .frame(minWidth: 70)
@@ -314,7 +312,7 @@ struct QEMUDetailView: View {
                 Circle()
                     .fill(vm.isRunning ? Color.green : Color.secondary.opacity(0.3))
                     .frame(width: 8, height: 8)
-                Text(vm.isRunning ? "Running" : "Stopped")
+                Text(vm.isShuttingDown ? "Shutting down" : vm.isRunning ? "Running" : "Stopped")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(vm.isRunning ? .green : .secondary)
             }
@@ -333,7 +331,7 @@ struct QEMUDetailView: View {
     private var cpuModelRows: some View {
         let models = options?.cpuModels ?? [.init(label: "Default", value: "")]
         let isCustom = editingCustomCPU || !models.contains { $0.value == editCPUType }
-        let savedCPU = vm.string("CPU_TYPE") ?? ""
+        let savedCPU = vm.config.cpuType ?? ""
 
         GridRow {
             lbl("CPU model")
@@ -343,7 +341,7 @@ struct QEMUDetailView: View {
                     editingCustomCPU = value == Self.otherTag
                     if !editingCustomCPU {
                         editCPUType = value
-                        save(["--cpu_type", value])
+                        save { $0.cpuType = value }
                     }
                 }))
         }
@@ -359,7 +357,7 @@ struct QEMUDetailView: View {
                         TextField("CPU model and options", text: $editCPUType)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 260)
-                        Button("Apply") { save(["--cpu_type", editCPUType]) }
+                        Button("Apply") { save { $0.cpuType = editCPUType } }
                             .disabled(editCPUType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                       || editCPUType == savedCPU)
                     }
@@ -378,22 +376,22 @@ struct QEMUDetailView: View {
                     GridRow {
                         lbl("Memory")
                         field($editMemory, width: 90, placeholder: "4G") {
-                            save(["--memory_size", editMemory])
+                            save { $0.memorySize = editMemory }
                         }
                     }
                     GridRow {
                         lbl("CPUs")
                         field($editTopology, width: 90, placeholder: "4") {
-                            save(["--cpu_topology", editTopology])
+                            save { $0.cpuTopology = editTopology }
                         }
                     }
                     cpuModelRows
-                    if vm.hvdbtApplies {
+                    if vm.hybridEngineApplies {
                         GridRow {
                             lbl("x86 engine")
                             Toggle("HybridHypervisor", isOn: Binding(
-                                get: { vm.bool("HVDBT_ENGINE") },
-                                set: { save([$0 ? "--hvdbt" : "--no-hvdbt"]) }))
+                                get: { vm.config.usesHybridEngine ?? false },
+                                set: { on in save { $0.usesHybridEngine = on } }))
                                 .toggleStyle(.checkbox)
                                 .help("Run x86 code through the HybridHypervisor engine (qemu-hvdbt)")
                                 .disabled(vm.isRunning || isBusy)
@@ -402,8 +400,8 @@ struct QEMUDetailView: View {
                     GridRow {
                         lbl("Clock")
                         Picker("", selection: Binding(
-                            get: { vm.string("RTC_BASE") ?? "utc" },
-                            set: { save(["--rtc_base", $0]) })) {
+                            get: { vm.config.clock ?? "utc" },
+                            set: { clock in save { $0.clock = clock } })) {
                             Text("UTC").tag("utc")
                             Text("Local time").tag("localtime")
                         }
@@ -434,7 +432,7 @@ struct QEMUDetailView: View {
                         GridRow {
                             lbl("Secure Boot")
                             Toggle("", isOn: Binding(
-                                get: { vm.bool("SECURE_BOOT") },
+                                get: { vm.config.secureBoot ?? false },
                                 set: { confirmSecureBoot = $0 }))
                                 .toggleStyle(.checkbox)
                                 .labelsHidden()
@@ -443,8 +441,8 @@ struct QEMUDetailView: View {
                         GridRow {
                             lbl("TPM 2.0")
                             Toggle("", isOn: Binding(
-                                get: { vm.bool("TPM2_DEVICE") },
-                                set: { save([$0 ? "--tpm" : "--no-tpm"]) }))
+                                get: { vm.config.tpm ?? false },
+                                set: { on in save { $0.tpm = on } }))
                                 .toggleStyle(.checkbox)
                                 .labelsHidden()
                                 .disabled(vm.isRunning || isBusy)
@@ -513,7 +511,7 @@ struct QEMUDetailView: View {
                         lbl("Graphics")
                         if let options {
                             VStack(alignment: .leading, spacing: 6) {
-                                choiceMenu(options.graphicsDrivers, width: 220, other: true, selection: Binding(
+                                choiceMenu(options.graphicsDevices, width: 220, other: true, selection: Binding(
                                     get: { graphicsOther ? Self.otherTag : editGraphics },
                                     set: { v in
                                         if v == Self.otherTag {
@@ -521,18 +519,18 @@ struct QEMUDetailView: View {
                                         } else {
                                             graphicsOther = false
                                             editGraphics = v
-                                            save(["--graphics_driver", v])
+                                            save { $0.graphicsDevice = v }
                                         }
                                     }))
                                 if graphicsOther {
                                     field($editGraphics, width: 220, placeholder: "device,option=value") {
-                                        save(["--graphics_driver", editGraphics])
+                                        save { $0.graphicsDevice = editGraphics }
                                     }
                                 }
                             }
                         } else {
                             field($editGraphics, width: 200, placeholder: "default") {
-                                save(["--graphics_driver", editGraphics])
+                                save { $0.graphicsDevice = editGraphics }
                             }
                         }
                     }
@@ -540,12 +538,12 @@ struct QEMUDetailView: View {
                         GridRow {
                             lbl("GL device")
                             if let options {
-                                choiceMenu(options.glDevices, width: 220, selection: Binding(
+                                choiceMenu(options.gpus, width: 220, selection: Binding(
                                     get: { editGLDevice },
-                                    set: { editGLDevice = $0; save(["--gl_device", $0]) }))
+                                    set: { gpu in editGLDevice = gpu; save { $0.gpu = gpu } }))
                             } else {
                                 field($editGLDevice, width: 200, placeholder: "any GPU") {
-                                    save(["--gl_device", editGLDevice])
+                                    save { $0.gpu = editGLDevice }
                                 }
                             }
                         }
@@ -553,8 +551,8 @@ struct QEMUDetailView: View {
                     GridRow {
                         lbl("Pointer")
                         Toggle("USB tablet (absolute)", isOn: Binding(
-                            get: { vm.bool("USB_TABLET") },
-                            set: { save([$0 ? "--usb_tablet" : "--no-usb_tablet"]) }))
+                            get: { vm.config.usbTablet ?? false },
+                            set: { on in save { $0.usbTablet = on } }))
                             .toggleStyle(.checkbox)
                             .disabled(vm.isRunning || isBusy)
                     }
@@ -568,30 +566,28 @@ struct QEMUDetailView: View {
 
     // MARK: Optical drives
 
-    @ViewBuilder private var opticalSection: some View {
-        if let drives = vm.cdroms {
-            let name = vm.name
-            OpticalDrivesSection(
-                drives: drives, bootSupported: vm.cdromBootSupported ?? false,
-                isRunning: vm.isRunning, isBusy: isBusy,
-                actions: OpticalDriveActions(
-                    insert: { try await QEMUCtl.attach(name, drive: $0, disc: $1) },
-                    eject: { try await QEMUCtl.detach(name, drive: $0) },
-                    add: { try await QEMUCtl.addDrive(name) },
-                    remove: { try await QEMUCtl.removeDrive(name, drive: $0) },
-                    boot: { try await QEMUCtl.bootDisc(name, drive: $0) }),
-                perform: { action in
-                    Task { await qemu.perform(name, settle: 0, action) }
-                })
-        } else {
-            GroupBox("CD/DVD Drives") {
-                Text("Update qemuctl to manage optical drives here")
-                    .font(.system(size: 12))
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-            }
-        }
+    private var opticalSection: some View {
+        let name = vm.name
+        return OpticalDrivesSection(
+            drives: vm.config.opticalDrives, bootSupported: vm.vm.discBootSupported,
+            isRunning: vm.isRunning, isBusy: isBusy,
+            actions: OpticalDriveActions(
+                insert: { drive, disc in
+                    try await QEMUManager.withVM(name) {
+                        _ = try $0.insertDisc(disc, drive: drive, newDrive: false, boot: nil)
+                    }
+                },
+                eject: { drive in try await QEMUManager.withVM(name) { _ = try $0.ejectDisc(drive: drive) } },
+                add: {
+                    try await QEMUManager.withVM(name) {
+                        _ = try $0.insertDisc(nil, drive: nil, newDrive: true, boot: nil)
+                    }
+                },
+                remove: { drive in try await QEMUManager.withVM(name) { _ = try $0.removeDrive(drive) } },
+                boot: { drive in try await QEMUManager.withVM(name) { try $0.setBootDrive(drive) } }),
+            perform: { action in
+                Task { await qemu.perform(name, action) }
+            })
     }
 
     // MARK: Preview
@@ -621,9 +617,9 @@ struct QEMUDetailView: View {
 
     /// Refresh the screen preview every few seconds while the VM runs.
     private func previewLoop() async {
-        guard vm.isRunning else { preview = nil; return }
+        guard vm.isRunning, !vm.isShuttingDown else { preview = nil; return }
         while !Task.isCancelled {
-            if let img = await QEMUCtl.screenshot(vm.name) { preview = img }
+            if let img = await QEMUManager.screenshot(vm.name) { preview = img }
             try? await Task.sleep(nanoseconds: 5_000_000_000)
         }
     }
@@ -686,7 +682,7 @@ struct QEMUDetailView: View {
                         }
                         .disabled(locked)
                         HStack(spacing: 8) {
-                            Text(net.mac ?? "new MAC")
+                            Text(net.mac.map(macInGuest) ?? "new MAC")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(.secondary)
                                 .textSelection(.enabled)
@@ -701,17 +697,17 @@ struct QEMUDetailView: View {
                     Button {
                         editNets.append(EditNet(mode: "shared", value: "192.168.105.0/24", mac: nil))
                     } label: { Label("Add Interface", systemImage: "plus.circle") }
-                    .disabled(locked)
+                    .disabled(locked || editNets.count >= maximumNetworks)
                     Spacer()
                 }
                 applyBar(changed: editNets != savedNets, apply: {
-                    let nets = editNets.map {
-                        QEMUVMInfo.Network(mode: $0.mode,
-                                       subnet: $0.mode == "shared" ? $0.value : nil,
-                                       bridge: $0.mode == "bridged" ? $0.value : nil,
-                                       mac: $0.mac)
+                    let networks = editNets.map {
+                        QEMUNetwork(mode: $0.mode,
+                                    subnet: $0.mode == "bridged" ? nil : $0.value,
+                                    bridge: $0.mode == "bridged" ? $0.value : nil,
+                                    mac: $0.mac ?? QEMUNetwork.randomMAC())
                     }
-                    save(QEMUCtl.networkFlags(nets))
+                    save { $0.networks = networks }
                 }, revert: { editNets = savedNets },
                 note: "Shared: vmnet NAT on that subnet. Bridged: onto a host interface (en0).")
             }
@@ -720,21 +716,29 @@ struct QEMUDetailView: View {
         }
     }
 
-    /// Plug the NIC's cable in or out while the VM runs (`qemuctl link`);
-    /// not saved, so the next start has it connected again.
+    private var maximumNetworks: Int {
+        (try? vm.config.architecture())?.maximumNetworks ?? .max
+    }
+
+    /// A Quadra changes the address: see macAddressInGuest.
+    private func macInGuest(_ mac: String) -> String {
+        (try? vm.config.architecture())?.macAddressInGuest(for: mac) ?? mac
+    }
+
+    /// Plug the NIC's cable in or out while the VM runs; not saved, so the
+    /// next start has it connected again.
     private func linkToggle(_ nic: Int) -> some View {
         Toggle("Connected", isOn: Binding(
-            get: { !(vm.linksDown ?? []).contains(nic) },
+            get: { !vm.disconnectedNetworks.contains(nic) },
             set: { up in
                 Task {
-                    await qemu.perform(vm.name, settle: 0) { try await QEMUCtl.link(vm.name, nic: nic, up: up) }
+                    await qemu.perform(vm.name) { try $0.setLink(ofNetwork: nic, up: up) }
                 }
             }))
             .toggleStyle(.switch)
             .controlSize(.small)
-            .disabled(isBusy || vm.linksDown == nil)
-            .help(vm.linksDown == nil ? "Needs a newer qemuctl"
-                                      : "Connect or disconnect this interface until the VM stops")
+            .disabled(isBusy || vm.isShuttingDown)
+            .help("Connect or disconnect this interface until the VM stops")
     }
 
     private var diskSection: some View {
@@ -769,7 +773,8 @@ struct QEMUDetailView: View {
                 } label: { Label("Add Disk", systemImage: "plus.circle") }
                 .disabled(locked)
                 applyBar(changed: editDisks != savedDisks, apply: {
-                    save(QEMUCtl.diskFlags(editDisks.map { ($0.name, $0.size) }))
+                    let disks = editDisks.map { QEMUDisk(name: $0.name, size: $0.size) }
+                    save { $0.disks = disks }
                 }, revert: { editDisks = savedDisks },
                 note: "Removing a disk keeps its file in the VM folder.")
             }
@@ -797,7 +802,8 @@ struct QEMUDetailView: View {
                         Button("…") {
                             if let path = chooseFolder() { sh.share.path = path }
                         }
-                        Toggle("RO", isOn: $sh.share.readOnly)
+                        Toggle("RO", isOn: Binding(
+                            get: { sh.share.readOnly ?? false }, set: { sh.share.readOnly = $0 }))
                             .toggleStyle(.checkbox)
                             .help("Read-only")
                         Spacer()
@@ -810,13 +816,14 @@ struct QEMUDetailView: View {
                 }
                 Button {
                     if let path = chooseFolder() {
-                        editShares.append(EditShare(share: QEMUVMInfo.Share(
-                            tag: "share\(editShares.count)", path: path, readOnly: false, type: "9p")))
+                        editShares.append(EditShare(
+                            share: QEMUShare(tag: "share\(editShares.count)", path: path)))
                     }
                 } label: { Label("Add Folder…", systemImage: "plus.circle") }
                 .disabled(locked)
                 applyBar(changed: editShares != savedShares, apply: {
-                    save(QEMUCtl.shareFlags(editShares.map(\.share)))
+                    let shares = editShares.map(\.share)
+                    save { $0.shares = shares }
                 }, revert: { editShares = savedShares },
                 note: "Guest: mount -t 9p -o trans=virtio TAG /mnt")
             }
@@ -844,9 +851,9 @@ struct QEMUDetailView: View {
 
     private static let otherTag = "\u{1}other"
 
-    /// A popup menu over qemuctl's choices. A saved value it doesn't list
+    /// A popup menu of choices. A saved value that isn't among them
     /// (another host's GPU, a hand-edited vm.yml) stays as its own item.
-    private func choiceMenu(_ choices: [QEMUOptions.Choice], width: CGFloat, other: Bool = false,
+    private func choiceMenu(_ choices: [QEMUChoices.Choice], width: CGFloat, other: Bool = false,
                             otherLabel: String = "Other…", selection: Binding<String>) -> some View {
         let current = selection.wrappedValue
         let unlisted = current != Self.otherTag && !choices.contains { $0.value == current }
@@ -891,7 +898,7 @@ struct QEMUCreateView: View {
     var onBack: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
-    private static let hostArch = Host.architecture
+    private static let hostArch = Host.architecture.rawValue
 
     private enum OSProfile: String, CaseIterable {
         case windows = "Windows"
@@ -1080,37 +1087,43 @@ struct QEMUCreateView: View {
         isCreating = true
         let leaf = name.trimmingCharacters(in: .whitespaces)
         let vmName = folder.isEmpty ? leaf : folder + "/" + leaf
-        var flags = ["--cpu_architecture", architecture,
-                     "--cpu_topology", cpus,
-                     "--memory_size", "\(memory)G",
-                     "--disk", "name=root,size=\(disk)G"]
-        if architecture == "x86_64" { flags += ["--firmware_type", firmware] }
-        let specifiedCPU = cpuType.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !specifiedCPU.isEmpty { flags += ["--cpu_type", specifiedCPU] }
-        if hvdbtApplies { flags.append(hvdbt ? "--hvdbt" : "--no-hvdbt") }
-        if uefi {
-            flags.append(secureBoot ? "--secure_boot" : "--no-secure_boot")
-            flags.append(tpm ? "--tpm" : "--no-tpm")
-        }
-        switch networkMode {
-        case "shared":
-            let net = subnet.isEmpty ? "192.168.105.0/24" : subnet
-            flags += ["--network", "mode=shared,subnet=\(net)"]
-        case "bridged":
-            flags += ["--network", "mode=bridged,bridge=\(bridge)"]
-        default:
-            break  // no --network: the VM has none
-        }
+        let settings = newSettings()
         Task {
             do {
-                try await QEMUCtl.create(vmName, flags)
+                try await inBackground { _ = try VMCtl().createQEMUVM(vmName, settings) { _ in } }
                 await qemu.refresh()
-                selection = QEMUVMInfo.tag(for: vmName)
+                selection = QEMUVMEntry.tag(for: vmName)
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription
                 isCreating = false
             }
         }
+    }
+
+    /// The settings that the form describes
+    private func newSettings() -> QEMUSettings {
+        var settings = QEMUSettings()
+        settings.architecture = QEMUArchitecture(rawValue: architecture)
+        settings.cpuTopology = cpus
+        settings.cpuType = cpuType.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.memorySize = "\(memory)G"
+        settings.disks = [QEMUDisk(name: "root", size: "\(disk)G")]
+        if architecture == "x86_64" { settings.firmwareType = firmware }
+        if hvdbtApplies { settings.usesHybridEngine = hvdbt }
+        if uefi {
+            settings.secureBoot = secureBoot
+            settings.tpm = tpm
+        }
+        switch networkMode {
+        case "shared":
+            let network = subnet.isEmpty ? "192.168.105.0/24" : subnet
+            settings.networks = [QEMUNetwork(mode: "shared", subnet: network, mac: QEMUNetwork.randomMAC())]
+        case "bridged":
+            settings.networks = [QEMUNetwork(mode: "bridged", bridge: bridge, mac: QEMUNetwork.randomMAC())]
+        default:
+            settings.networks = []
+        }
+        return settings
     }
 }

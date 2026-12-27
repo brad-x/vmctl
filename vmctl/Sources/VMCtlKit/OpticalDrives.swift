@@ -9,7 +9,7 @@ public struct OpticalDriveConfig: Codable, Equatable {
     public init(path: String? = nil, boot: Bool? = nil) { self.path = path; self.boot = boot }
 }
 
-/// An optical drive as `vmctl list --json` and `qemuctl list --json` report it.
+/// An optical drive as `vmctl list --json` reports it.
 public struct OpticalDrive: Codable, Equatable, Identifiable {
     public let drive: Int
     public let path: String?
@@ -130,7 +130,7 @@ extension VMCtl {
         return url.path
     }
 
-    /// One --cdrom value, as qemuctl takes it: FILE, path=FILE[,boot=on|off],
+    /// One --cdrom value: FILE, path=FILE[,boot=on|off],
     /// or "empty" for an empty drive.
     public static func parseCDROM(_ spec: String) throws -> OpticalDriveConfig {
         if spec == "empty" { return OpticalDriveConfig() }

@@ -234,7 +234,7 @@ struct SidebarView: View {
 
     var body: some View {
         let library = VMLibrary(manager: manager, qemu: qemu)
-        let vms = manager.vms.map(SidebarVM.vz) + (qemu.available ? qemu.vms.map(SidebarVM.qemu) : [])
+        let vms = manager.vms.map(SidebarVM.vz) + qemu.vms.map(SidebarVM.qemu)
         List(selection: $manager.selectedVM) {
             FolderedSection(title: "Virtual Machines", vms: vms, folders: manager.folders,
                             library: library) { item in
@@ -1325,9 +1325,9 @@ struct ContentView: View {
                       sel.hasPrefix("qemu:") else { return }
                 let name = String(sel.dropFirst("qemu:".count))
                 if name == old {
-                    manager.selectedVM = QEMUVMInfo.tag(for: new)
+                    manager.selectedVM = QEMUVMEntry.tag(for: new)
                 } else if name.hasPrefix(old + "/") {
-                    manager.selectedVM = QEMUVMInfo.tag(for: new + name.dropFirst(old.count))
+                    manager.selectedVM = QEMUVMEntry.tag(for: new + name.dropFirst(old.count))
                 }
             }
             missingDeps = VMCtl.resolveDependencies()

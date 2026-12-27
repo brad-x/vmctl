@@ -143,11 +143,9 @@ struct List: ParsableCommand {
             #endif
             interfaces["net\(number)"] = VMEntry.InterfaceInfo(mac: mac, ip: ip)
         }
-        // A plain number is in MB, as QEMU has it
-        let memory = vm.config.memorySize.flatMap { try? VMCtl.parseSizeMiB($0) }
         return VMEntry(
             name: vm.directory.lastPathComponent, dir: vm.directory.path, status: status, pid: pid,
-            started_at: nil, cpus: vm.config.cpuCount, memory_mb: memory,
+            started_at: nil, cpus: vm.config.cpuCount, memory_mb: vm.config.memoryMB,
             interfaces: interfaces, shared_folders: nil, folder: VMCtl.folder(of: vm.directory),
             cdroms: vm.config.opticalDrives, cdromBootSupported: vm.discBootSupported,
             kind: "qemu")
