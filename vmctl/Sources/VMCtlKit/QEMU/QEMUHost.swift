@@ -53,7 +53,7 @@ public struct ThisComputer: QEMUHost {
     public func qemuHasDevice(_ device: String, program: String) -> Bool {
         // The help of one device, as "-device help" leaves out those that a
         // machine creates itself
-        let help = output(of: program, ["-device", device + ",help"], showsErrors: false)
+        let help = programOutput(program, ["-device", device + ",help"], showsErrors: false)
         return help?.contains("\(device) options:") ?? false
     }
 
@@ -85,27 +85,27 @@ public struct ThisComputer: QEMUHost {
 
     public func bridge(forSubnet subnet: String) -> String? {
         guard let netctl = findProgram("qemu-netctl") else { return nil }
-        let name = output(of: netctl, ["ensure", "--subnet", subnet])?
+        let name = programOutput(netctl, ["ensure", "--subnet", subnet])?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return name?.isEmpty == false ? name : nil
     }
+}
 
-    /// What a program prints; nil if it can't be started or fails.
-    private func output(of program: String, _ arguments: [String], showsErrors: Bool = true) -> String? {
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: program)
-        process.arguments = arguments
-        process.standardOutput = pipe
-        if !showsErrors { process.standardError = FileHandle.nullDevice }
-        do {
-            try process.run()
-        } catch {
-            return nil
-        }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        return String(decoding: data, as: UTF8.self)
+/// What a program prints; nil if it can't be started or fails.
+func programOutput(_ program: String, _ arguments: [String], showsErrors: Bool = true) -> String? {
+    let process = Process()
+    let pipe = Pipe()
+    process.executableURL = URL(fileURLWithPath: program)
+    process.arguments = arguments
+    process.standardOutput = pipe
+    if !showsErrors { process.standardError = FileHandle.nullDevice }
+    do {
+        try process.run()
+    } catch {
+        return nil
     }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { return nil }
+    return String(decoding: data, as: UTF8.self)
 }

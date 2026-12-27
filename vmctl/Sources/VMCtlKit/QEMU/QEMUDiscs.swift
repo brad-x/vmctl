@@ -82,15 +82,8 @@ extension QEMUVM {
 
     private func save(_ drives: [OpticalDriveConfig]) throws {
         var file = try QEMUConfigFile(in: directory)
-        file.set(.optical, to: Node(drives.map(Self.setting(for:))))
+        file.set(.optical, to: Node(drives.map(\.asQEMUSetting)))
         try file.save()
-    }
-
-    private static func setting(for drive: OpticalDriveConfig) -> Node {
-        var pairs: [(Node, Node)] = []
-        if let path = drive.path { pairs.append(("PATH", .text(path))) }
-        if drive.boot == true { pairs.append(("BOOT", .flag(true))) }
-        return Node(pairs)
     }
 
     // MARK: Running VMs

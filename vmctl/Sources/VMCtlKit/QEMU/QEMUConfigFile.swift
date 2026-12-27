@@ -21,9 +21,28 @@ struct QEMUConfigFile {
         permissions = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions]
     }
 
+    /// For a new VM
+    init(newIn directory: URL) {
+        self.directory = directory
+        contents = ["VM": Node([(Node, Node)]())]
+        permissions = nil
+    }
+
     /// Change a setting; nil removes it.
     mutating func set(_ setting: QEMUConfig.CodingKeys, to value: Node?) {
-        contents["VM"]?[setting.rawValue] = value
+        change(setting.rawValue, to: value)
+    }
+
+    /// Remove a setting that vmctl doesn't use.
+    mutating func remove(_ setting: String) {
+        change(setting, to: nil)
+    }
+
+    private mutating func change(_ setting: String, to value: Node?) {
+        // Through the mapping, as setting nil on a Node does nothing
+        guard var settings = contents["VM"]?.mapping else { return }
+        settings[Node(setting)] = value
+        contents["VM"] = .mapping(settings)
     }
 
     /// Replaces the file in one step, so that nobody reads half a file.
@@ -54,5 +73,14 @@ extension Node {
 
     static func flag(_ flag: Bool) -> Node {
         Node(flag ? "true" : "false", Tag(.bool))
+    }
+
+    static func number(_ number: Int) -> Node {
+        Node(String(number), Tag(.int))
+    }
+
+    /// Settings that belong together. Those that are nil are left out.
+    static func dictionary(_ settings: [(name: String, value: Node?)]) -> Node {
+        Node(settings.compactMap { name, value in value.map { (Node(name), $0) } })
     }
 }

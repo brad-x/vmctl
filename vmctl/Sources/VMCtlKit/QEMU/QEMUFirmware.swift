@@ -27,6 +27,13 @@ struct QEMUFirmware {
             : ["edk2-x86_64-code.fd", "OVMF_CODE.fd", "OVMF_CODE_4M.fd"]
     }
 
+    /// The firmware's settings, without any made yet
+    private var settingsNames: [String] {
+        architecture == .arm
+            ? ["edk2-arm-vars.fd", "AAVMF_VARS.fd", "QEMU_VARS.fd"]
+            : ["edk2-i386-vars.fd", "OVMF_VARS.fd", "OVMF_VARS_4M.fd"]
+    }
+
     /// Secure Boot firmware, each with the settings file that holds
     /// Microsoft's keys. The two must be from the same build.
     private var secureNames: [(code: String, settings: String)] {
@@ -39,7 +46,7 @@ struct QEMUFirmware {
     }
 
     func codeFile(secureBoot: Bool) throws -> String {
-        if secureBoot, let file = secureCodeFile() { return file }
+        if secureBoot, let files = secureFiles { return files.code }
         // Without a matching settings file, the secure firmware alone will do
         // for a VM that has its settings already
         let names = secureBoot && architecture == .x86 ? secureNames.map { $0.code } : codeNames
@@ -50,11 +57,17 @@ struct QEMUFirmware {
         return file
     }
 
-    private func secureCodeFile() -> String? {
+    /// Settings to give a new VM; nil if there are none
+    var settingsFile: String? { firstFile(named: settingsNames) }
+
+    /// The same with Microsoft's keys, for Secure Boot
+    var secureSettingsFile: String? { secureFiles?.settings }
+
+    private var secureFiles: (code: String, settings: String)? {
         for directory in Self.directories {
             for (code, settings) in secureNames
             where host.fileExists("\(directory)/\(code)") && host.fileExists("\(directory)/\(settings)") {
-                return "\(directory)/\(code)"
+                return ("\(directory)/\(code)", "\(directory)/\(settings)")
             }
         }
         return nil
