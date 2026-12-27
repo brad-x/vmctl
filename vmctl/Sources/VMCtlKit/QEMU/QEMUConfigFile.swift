@@ -6,7 +6,8 @@ import Yams
 struct QEMUConfigFile {
     private let directory: URL
     private var contents: Node
-    private let permissions: Any?
+    /// For a file that isn't there yet
+    private let permissions: Int
 
     init(in directory: URL) throws {
         self.directory = directory
@@ -18,14 +19,16 @@ struct QEMUConfigFile {
             throw VMCtlError.configError("\(file.path) has no VM section")
         }
         self.contents = contents
-        permissions = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions]
+        // Those of the old <VM's name>.yml, if it has that name
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        permissions = attributes[.posixPermissions] as? Int ?? 0o600
     }
 
     /// For a new VM
     init(newIn directory: URL) {
         self.directory = directory
         contents = ["VM": Node([(Node, Node)]())]
-        permissions = nil
+        permissions = 0o644
     }
 
     /// Change a setting; nil removes it.
@@ -49,14 +52,7 @@ struct QEMUConfigFile {
     func save() throws {
         let text = try Yams.serialize(node: contents, allowUnicode: true)
         let file = directory.appendingPathComponent("vm.yml")
-        let new = directory.appendingPathComponent("vm.yml.new")
-        // It may contain a password: never readable by more users than before
-        try? FileManager.default.removeItem(at: new)
-        guard FileManager.default.createFile(atPath: new.path, contents: Data(text.utf8),
-                                             attributes: permissions.map { [.posixPermissions: $0] }),
-              rename(new.path, file.path) == 0 else {
-            throw VMCtlError.configError("cannot write \(file.path)")
-        }
+        try replaceFile(file.path, with: text, defaultPermissions: permissions)
         // The name that the first versions used for the file
         let old = directory.appendingPathComponent(directory.lastPathComponent + ".yml")
         if old != file { try? FileManager.default.removeItem(at: old) }

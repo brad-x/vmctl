@@ -98,6 +98,9 @@ struct Screenshot: ParsableCommand {
 /// Start a VM, either in this process, which then stays until the VM ends, or
 /// in one of its own in the background.
 func startQEMUVM(_ vm: QEMUVM, window: Bool, inBackground: Bool) throws {
+    #if os(Linux)
+    prepareNetworks(of: vm)
+    #endif
     if inBackground {
         let vmctl = URL(fileURLWithPath: resolveExecutablePath())
         let pid = try vm.startInBackground(window: window, vmctl: vmctl)

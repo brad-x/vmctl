@@ -91,8 +91,8 @@ extension QEMUCommandBuilder {
             if let bridge = host.bridge(forSubnet: subnet.text) {
                 return "bridge,id=net\(number),br=\(bridge)"
             }
-            warnings.append("qemu-netctl isn't installed: net\(number) has a network of its own, "
-                + "where other VMs can't reach it")
+            warnings.append("there is no shared network on \(subnet.text), so net\(number) has one of its "
+                + "own, where other VMs can't reach it: see sudo vmctl network ensure --subnet \(subnet.text)")
             return "user,id=net\(number),net=\(subnet.text),dhcpstart=\(subnet.firstAddress)"
         case "bridged":
             return "bridge,id=net\(number),br=\(try bridgeName(of: network))"
@@ -118,6 +118,7 @@ extension QEMUCommandBuilder {
 /// A subnet such as 10.40.0.0/16.
 struct IPv4Subnet {
     let text: String
+    let prefixLength: Int
     private let network: UInt32
     private let maskBits: UInt32
 
@@ -129,12 +130,28 @@ struct IPv4Subnet {
             throw VMCtlError.configError("\"\(text)\" isn't a subnet such as 10.40.0.0/16")
         }
         self.text = text
+        prefixLength = length
         maskBits = UInt32.max << (32 - length)
         network = address & maskBits
         guard network == address else {
             throw VMCtlError.configError("\(text) isn't the start of a subnet: "
                 + "did you mean \(Self.text(from: network))/\(length)?")
         }
+    }
+
+    /// How many addresses computers can have
+    var numberOfAddresses: Int { Int(~maskBits) - 1 }
+
+    /// One of those addresses, counted from 0
+    func address(_ number: Int) -> String { Self.text(from: network + 1 + UInt32(number)) }
+
+    func contains(_ address: String) -> Bool {
+        Self.number(from: address[...]).map { $0 & maskBits == network } ?? false
+    }
+
+    func overlaps(_ other: IPv4Subnet) -> Bool {
+        let sharedBits = maskBits & other.maskBits
+        return network & sharedBits == other.network & sharedBits
     }
 
     var mask: String { Self.text(from: maskBits) }
