@@ -243,6 +243,17 @@ final class QEMUCommandTests: XCTestCase {
         XCTAssertEqual(values("-display", in: other), ["sdl,gl=es"])
     }
 
+    func testRetinaIsForVmctlsWindowOnly() throws {
+        let display = values("-display", in: try command("DISPLAY_TYPE: vmctl,retina=off", window: true))
+        XCTAssertFalse(display[0].contains("retina"), display[0])
+        XCTAssertEqual(values("-display", in: try command("DISPLAY_TYPE: cocoa,retina=off", window: true)),
+                       ["cocoa,retina=off"])
+        for (display, retina) in [("vmctl", true), ("vmctl,retina=on", true), ("vmctl,retina=off", false)] {
+            let config = try YAMLDecoder().decode(QEMUConfig.self, from: "UUID: 1234\nDISPLAY_TYPE: \(display)")
+            XCTAssertEqual(config.usesRetina, retina, display)
+        }
+    }
+
     // MARK: Words
 
     func testShellWords() throws {

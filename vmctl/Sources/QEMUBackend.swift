@@ -185,7 +185,7 @@ class QEMUManager: ObservableObject {
         if let window = windows[vm.name] {
             window.show()
         } else if let socket = vm.vm.displaySocket {
-            openWindow(vm.name, socket: socket)
+            openWindow(vm.name, socket: socket, retina: vm.config.usesRetina)
         } else if let pid = vm.pid, let app = NSRunningApplication(processIdentifier: pid_t(pid)) {
             app.activate()
         } else {
@@ -193,9 +193,9 @@ class QEMUManager: ObservableObject {
         }
     }
 
-    private func openWindow(_ name: String, socket: String) {
+    private func openWindow(_ name: String, socket: String, retina: Bool) {
         do {
-            windows[name] = try QEMUDisplayWindow(name: name, socket: socket, stop: { [weak self] gently in
+            windows[name] = try QEMUDisplayWindow(name: name, socket: socket, retina: retina, stop: { [weak self] gently in
                 Task { if gently { await self?.stop(name) } else { await self?.turnOff(name) } }
             }, onClose: { [weak self] in
                 self?.windows[name] = nil

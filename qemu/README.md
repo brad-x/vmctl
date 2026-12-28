@@ -33,4 +33,4 @@ QEMU is under the GPL, version 2, and several libraries are under the LGPL. Whoe
 
 ## To do
 
-- Clipboard sharing, several screens, and a Retina setting for the window.
+- Clipboard sharing and several screens.

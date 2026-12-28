@@ -188,7 +188,8 @@ struct QEMUDetailView: View {
                 set: { console in
             enableGUI = console != .vnc
             guard console != .vnc, (console == .vmctlWindow) != usesOwnWindow else { return }
-            editDisplay = console == .vmctlWindow ? "vmctl" : "cocoa,show-cursor=off"
+            let retina = displayOption("retina").map { ",retina=" + $0 } ?? ""
+            editDisplay = (console == .vmctlWindow ? "vmctl" : "cocoa,show-cursor=off") + retina
             save { $0.displayType = editDisplay }
         })
     }
@@ -213,7 +214,7 @@ struct QEMUDetailView: View {
         save { $0.displayType = editDisplay }
     }
 
-    /// Retina is on unless retina=off (QEMU's cocoa display); the cursor
+    /// Retina is on unless retina=off, see QEMUConfig.usesRetina; the cursor
     /// shows only with show-cursor=on.
     private var retinaOn: Bool { displayOption("retina") != "off" }
     private var cursorShown: Bool { displayOption("show-cursor") == "on" }
@@ -507,19 +508,21 @@ struct QEMUDetailView: View {
                                 .textSelection(.enabled)
                         }
                     }
-                    if showsWindow && !usesOwnWindow {
+                    if showsWindow {
                         GridRow {
                             lbl("Display")
                             HStack(spacing: 16) {
-                                if isCocoa {
+                                if isCocoa || usesOwnWindow {
                                     Toggle("Retina Mode", isOn: Binding(
                                         get: { retinaOn },
                                         set: { setDisplayOption("retina", $0 ? "on" : "off") }))
                                         .help("One guest pixel per screen pixel")
                                 }
-                                Toggle("Show Cursor", isOn: Binding(
-                                    get: { cursorShown },
-                                    set: { setDisplayOption("show-cursor", $0 ? "on" : "off") }))
+                                if !usesOwnWindow {
+                                    Toggle("Show Cursor", isOn: Binding(
+                                        get: { cursorShown },
+                                        set: { setDisplayOption("show-cursor", $0 ? "on" : "off") }))
+                                }
                             }
                             .toggleStyle(.checkbox)
                             .disabled(vm.isRunning || isBusy)

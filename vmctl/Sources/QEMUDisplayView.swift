@@ -5,6 +5,8 @@ import IOSurface
 @MainActor
 final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
     /// The guest's screen has a new size, in pixels
+    /// See QEMUConfig.usesRetina
+    var retina = true
     var onGuestResized: ((CGSize) -> Void)?
     var onDisconnected: (() -> Void)?
     /// Whether the guest has the mouse, and only Control-Option-G frees it
@@ -97,8 +99,9 @@ final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
         picture.frame = CGRect(x: ((bounds.width - size.width) / 2).rounded(),
                                y: ((bounds.height - size.height) / 2).rounded(),
                                width: size.width, height: size.height)
-        // One pixel for one pixel is sharpest without smoothing
-        let isExact = abs(scale * (window?.backingScaleFactor ?? 1) - 1) < 0.001
+        // Whole screen pixels for each of the guest's are sharpest without smoothing
+        let pixels = scale * (window?.backingScaleFactor ?? 1)
+        let isExact = pixels > 0.999 && abs(pixels - pixels.rounded()) < 0.001
         picture.magnificationFilter = isExact ? .nearest : .linear
         picture.minificationFilter = isExact ? .nearest : .linear
         updatePointer()
@@ -124,7 +127,7 @@ final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
     /// Offer the guest a screen of the window's size.
     private func reportSize() {
         guard let connection, let screen = window?.screen, bounds.width > 0 else { return }
-        let scale = window?.backingScaleFactor ?? 1
+        let scale = retina ? window?.backingScaleFactor ?? 1 : 1
         let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
         let physical = number.map { CGDisplayScreenSize($0.uint32Value) } ?? .zero
         connection.windowChanged(

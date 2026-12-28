@@ -18,9 +18,13 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
     /// From then on the window keeps its size, and the guest adapts
     private var userSizedWindow = false
     private var closed = false
+    private let retina: Bool
 
-    init(name: String, socket: String, stop: @escaping (Bool) -> Void, onClose: @escaping () -> Void) throws {
+    /// - retina: see QEMUConfig.usesRetina
+    init(name: String, socket: String, retina: Bool = true, stop: @escaping (Bool) -> Void, onClose: @escaping () -> Void) throws {
         self.name = name
+        self.retina = retina
+        view.retina = retina
         self.stop = stop
         self.onClose = onClose
         window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -62,7 +66,7 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
 
     private func guestResized(to pixels: CGSize) {
         guard !userSizedWindow, !window.styleMask.contains(.fullScreen), let screen = window.screen else { return }
-        let scale = window.backingScaleFactor
+        let scale = retina ? window.backingScaleFactor : 1
         var size = NSSize(width: pixels.width / scale, height: pixels.height / scale)
         let room = window.contentRect(forFrameRect: screen.visibleFrame).size
         let shrink = min(1, room.width / size.width, room.height / size.height)
