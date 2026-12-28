@@ -7,13 +7,13 @@ vmctl.app brings its own QEMU, so that nothing else has to be installed. `../pac
 Each one runs those that it needs, and doesn't repeat what is done. Everything they make is in `.work/`, which git ignores. One Mac builds for both processors.
 
 - `sources.list` names every library, with its version, checksum and address. `fetch.sh` downloads them.
-- `libraries.sh arm64|x86_64` builds the libraries, and the programs beside QEMU: `swtpm` and `vmnet-helper`. Our patches for them are in `patches/`, and our fixes for QEMU in `patches/qemu/`.
-- `source.sh` fetches QEMU and the HybridHypervisor engine. The patches are those of the qemu-hvdbt port, from one commit of macports-custom, and then ours in `display/`.
+- `libraries.sh arm64|x86_64` builds the libraries, and the programs beside QEMU: `swtpm` and `vmnet-helper`. Our patches for them are in `patches/`.
+- `source.sh` unpacks QEMU with our changes, and the HybridHypervisor engine.
 - `build.sh arm64|x86_64` builds QEMU. The engine is in the one for Apple silicon.
 - `bundle.sh universal` puts together what goes into the app, and checks that it needs nothing from elsewhere and no newer macOS.
 - `licenses.sh` and `sources.sh` collect the licences and make the source archive.
 
-`display/` is `-display vmctl`: QEMU shares the VM's screen with vmctl, which shows it in a window of its own. How the two talk is in `vmctl-display.h`. `test/build-and-run` tests it without a window.
+Our changes to QEMU are in a repository of their own, [brad/qemu](https://git.brad-x.com/brad/qemu), which the qemu-hvdbt port and formula use too. One of them is `-display vmctl`: QEMU shares the VM's screen with vmctl, which shows it in a window of its own. How the two talk is in `include/ui/vmctl-display.h` there. `test/build-and-run` tests it without a window.
 
 ## What it takes
 
@@ -25,7 +25,9 @@ Each one runs those that it needs, and doesn't repeat what is done. Everything t
 
 ## A new version of something
 
-Change its line in `sources.list`. `libraries.sh` then builds that one again. If others depend on it, name them too: `./libraries.sh arm64 glib libslirp`. For QEMU and the engine, change `PORTS_COMMIT` in `source.sh` and remove `.work/qemu`, `.work/engine.tar.gz`, `.work/arm64/engine` and `.work/*/build/qemu`.
+Change its line in `sources.list`. `libraries.sh` then builds that one again. If others depend on it, name them too: `./libraries.sh arm64 glib libslirp`. For QEMU, its patch or the engine, also remove `.work/qemu`, `.work/arm64/engine` and `.work/*/build/qemu`.
+
+To try a change to QEMU before it's released: `QEMU_SOURCE=~/qemu ./build.sh arm64`, with a checkout of brad/qemu, and `HVDBT_ENGINE` for one of the engine.
 
 ## The licences
 

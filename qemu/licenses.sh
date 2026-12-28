@@ -20,6 +20,7 @@ take() {                                # take <name> <source folder>
 while read -r name _; do
     [[ -n $name && $name != \#* ]] || continue
     case $name in
+        qemu|qemu-patch|engine) continue ;;                                # below
         angle/build|angle/testing|angle/third_party/rust) continue ;;      # only used to build
         angle/third_party/jsoncpp) continue ;;                             # build files for jsoncpp/source
         angle/shim/include) take rapidjson "$work/$2/build/$name" ;;

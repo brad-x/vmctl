@@ -16,15 +16,11 @@ work=$PWD/.work
 tree=$work/$name
 rm -rf "$tree"; mkdir -p "$tree"
 git -C .. archive HEAD | tar -x -C "$tree"
-mkdir -p "$tree/qemu/.work/downloads" "$tree/qemu/.work/ports/emulators"
+mkdir -p "$tree/qemu/.work/downloads"
 while read -r file _ _ address; do
     [[ -n $file && $file != \#* ]] || continue
     cp "$work/downloads/${address##*/}" "$tree/qemu/.work/downloads/"
 done < sources.list
-cp "$work"/qemu-*.tar.xz "$tree/qemu/.work/"
-engine=$(readlink "$work/engine.tar.gz")
-cp "$work/$engine" "$tree/qemu/.work/"
-cp -R "$work/ports/emulators/qemu-hvdbt" "$tree/qemu/.work/ports/emulators/"
 mkdir -p "$tree/swift-packages"
 for package in ../vmctl-cli/.build/checkouts/*; do
     mkdir "$tree/swift-packages/${package##*/}"
@@ -36,11 +32,10 @@ The complete source of vmctl $version and of everything in vmctl.app.
   vmctl/, vmctl-cli/    the app and the command line tool
   swift-packages/       the Swift packages they use
   qemu/                 the scripts that build QEMU and what it needs, and our
-                        patches: patches/ and display/
-  qemu/.work/           the original archives: QEMU, the HybridHypervisor
-                        engine, and the libraries in downloads/ (listed in
-                        qemu/sources.list). The patches for QEMU are in
-                        ports/emulators/qemu-hvdbt/files.
+                        patches for some of the libraries
+  qemu/.work/downloads  the original archives, listed in qemu/sources.list:
+                        QEMU and the patch with our changes, the
+                        HybridHypervisor engine, and the libraries
 
 To build it: ./package.sh $version. See qemu/README.md for what that takes.
 EOF

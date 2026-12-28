@@ -71,7 +71,6 @@ fi
 
 # Firmware: only what the guests that vmctl offers use
 from=$work/$first/qemu/opt/vmctl/share/qemu
-port=$work/ports/emulators/qemu-hvdbt/files
 to=$out/share/qemu
 mkdir -p "$to"
 cp -R "$from"/{keymaps,edk2-licenses.txt} "$to/"
@@ -81,8 +80,8 @@ cp "$from"/{openbios-ppc,qemu_vga.ndrv} "$to/"                    # PowerPC Macs
 cp "$from"/edk2-{x86_64-code,x86_64-secure-code,aarch64-code}.fd "$to/"
 cp "$from/edk2-aarch64-vars.fd" "$to/edk2-arm-vars.fd"
 # QEMU 11.2 has no blank settings for the PC firmware, nor any with Secure
-# Boot's keys: see the port
-bunzip2 -c "$port/edk2-i386-vars.fd.bz2" > "$to/edk2-i386-vars.fd"
+# Boot's keys. This is the one of 11.1.4, which has the same layout.
+bunzip2 -c firmware/edk2-i386-vars.fd.bz2 > "$to/edk2-i386-vars.fd"
 "${VIRT_FW_VARS:-/opt/local/Library/Frameworks/Python.framework/Versions/3.14/bin/virt-fw-vars}" \
     --input "$to/edk2-i386-vars.fd" --enroll-redhat --secure-boot --output "$to/edk2-i386-secure-vars.fd" > /dev/null 2>&1
 mkdir -p "$out/share/vulkan"

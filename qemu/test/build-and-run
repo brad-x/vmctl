@@ -2,8 +2,8 @@
 # See main.swift
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-kit=$here/../../../vmctl/Sources/VMCtlKit
-program=$here/../../.work/display-test
+kit=$here/../../vmctl/Sources/VMCtlKit
+program=$here/../.work/display-test
 sources=("$here/main.swift" "$here/stub.swift" "$kit/Mac/QEMUDisplayConnection.swift" "$kit/UnixSocket.swift")
 for source in "${sources[@]}"; do
     [ "$program" -nt "$source" ] || { swiftc -swift-version 5 -suppress-warnings -o "$program" "${sources[@]}"; break; }
