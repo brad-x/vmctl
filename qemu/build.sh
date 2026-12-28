@@ -8,7 +8,7 @@
 set -euo pipefail
 arch=${1:-$(uname -m)}
 . "$(dirname "$0")/common.sh"
-targets=${TARGETS:-x86_64-softmmu,aarch64-softmmu}
+targets=${TARGETS:-x86_64-softmmu,aarch64-softmmu,ppc-softmmu,m68k-softmmu}     # what vmctl offers
 
 "$here/libraries.sh" "$arch"
 [ -d "$work/qemu" ] || "$here/source.sh"
@@ -44,7 +44,11 @@ if [ "$arch" = arm64 ]; then
 fi
 
 mkdir -p "$objects/qemu" && cd "$objects/qemu"
-[ -f build.ninja ] || "$work/qemu/configure" "${options[@]}"
+# Again if the options are others than last time
+if [ ! -f build.ninja ] || [ "${options[*]}" != "$(cat options 2> /dev/null)" ]; then
+    "$work/qemu/configure" "${options[@]}"
+    echo "${options[*]}" > options
+fi
 ninja
 rm -rf "$work/$arch/qemu"
 DESTDIR=$work/$arch/qemu ninja install > install.log

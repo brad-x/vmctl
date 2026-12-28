@@ -11,7 +11,7 @@ cd "$(dirname "$0")"
 work=$PWD/.work
 case $which in universal) list="arm64 x86_64" ;; arm64|x86_64) list=$which ;; *) echo "arm64, x86_64 or universal?" >&2; exit 2 ;; esac
 
-programs="qemu-system-x86_64 qemu-system-aarch64 qemu-img"
+programs="qemu-system-x86_64 qemu-system-aarch64 qemu-system-ppc qemu-system-m68k qemu-img"
 helpers="swtpm vmnet-helper"
 loaded="libEGL.dylib libGLESv2.dylib libMoltenVK.dylib"     # opened by name, not linked
 
@@ -69,7 +69,7 @@ if [ "$which" = universal ]; then
     done
 fi
 
-# Firmware: only what PC and ARM guests use
+# Firmware: only what the guests that vmctl offers use
 from=$work/$first/qemu/opt/vmctl/share/qemu
 port=$work/ports/emulators/qemu-hvdbt/files
 to=$out/share/qemu
@@ -77,6 +77,7 @@ mkdir -p "$to"
 cp -R "$from"/{keymaps,edk2-licenses.txt} "$to/"
 cp "$from"/{bios-256k,bios-microvm,bios,kvmvapic,linuxboot_dma,multiboot_dma,pvh}.bin "$from"/qboot.rom \
    "$from"/vgabios*.bin "$from"/efi-*.rom "$from"/pxe-*.rom "$to/"
+cp "$from"/{openbios-ppc,qemu_vga.ndrv} "$to/"                    # PowerPC Macs
 cp "$from"/edk2-{x86_64-code,x86_64-secure-code,aarch64-code}.fd "$to/"
 cp "$from/edk2-aarch64-vars.fd" "$to/edk2-arm-vars.fd"
 # QEMU 11.2 has no blank settings for the PC firmware, nor any with Secure
