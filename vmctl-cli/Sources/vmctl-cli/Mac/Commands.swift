@@ -87,7 +87,7 @@ struct VirtualizationStart {
                 let ctl = VMCtl()
                 try await ctl.start(name: vmName, iso: vmISO, gui: false)
 
-                guard let running = VMCtl.runningVMs[vmName] else {
+                guard let running = VMCtl.running(vmName) else {
                     fputs("ERROR: VM not found after start\n", stderr)
                     Darwin.exit(1)
                     return
@@ -221,7 +221,7 @@ class CLIAppDelegate: NSObject, NSApplicationDelegate {
                     displayWidth: displayWidth,
                     displayHeight: displayHeight)
 
-                guard let running = VMCtl.runningVMs[vmName] else {
+                guard let running = VMCtl.running(vmName) else {
                     print("ERROR: VM not found after start")
                     NSApp.terminate(nil); return
                 }
@@ -645,7 +645,7 @@ struct DockerServe: ParsableCommand {
                 }
                 Darwin.exit(1)
             }
-            guard let running = VMCtl.runningVMs[vmName] else { Darwin.exit(1) }
+            guard let running = VMCtl.running(vmName) else { Darwin.exit(1) }
             installSignalHandlers(ctl: ctl, name: vmName)
             running.onStopped = { _ in Darwin.exit(0) }
             let dir = try? ctl.resolveVMDir(vmName)

@@ -11,6 +11,12 @@ extension VMCtl {
     /// In-process running VMs, keyed by name
     public static var runningVMs: [String: RunningVM] = [:]
 
+    /// The VM that this process runs under a name, which can have its folder
+    /// in front (macOS/Test)
+    public static func running(_ name: String) -> RunningVM? {
+        runningVMs[name] ?? runningVMs[(name as NSString).lastPathComponent]
+    }
+
     /// Holds strong references to recently-stopped VMs so the Virtualization
     /// framework can finish internal cleanup (especially Metal/GPU teardown)
     /// before the VZVirtualMachine is deallocated.
@@ -587,7 +593,7 @@ extension VMCtl {
         let paths = vmPaths(dir)
 
         // Check not already running (in-memory)
-        if let running = Self.runningVMs[name], !running.didCleanup,
+        if let running = Self.running(name), !running.didCleanup,
            running.machine.state == .running || running.machine.state == .starting {
             throw VMCtlError.vmAlreadyRunning(name)
         }
@@ -782,7 +788,7 @@ extension VMCtl {
     @MainActor
     public func stop(name: String) async throws {
          // In-process VM — use direct ACPI shutdown
-         if let running = Self.runningVMs[name], !running.didCleanup {
+         if let running = Self.running(name), !running.didCleanup {
              await running.performStop(force: false, acpiTimeout: 180)
              return
          }
@@ -805,7 +811,7 @@ extension VMCtl {
     @MainActor
     public func forceStop(name: String) async throws {
          // In-process VM
-         if let running = Self.runningVMs[name], !running.didCleanup {
+         if let running = Self.running(name), !running.didCleanup {
              await running.performStop(force: true)
              return
          }

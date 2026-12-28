@@ -153,7 +153,7 @@ extension VMCtl {
     /// Change a disc in the VM if it runs: here, or in the process that owns it.
     @MainActor
     private func changeLiveDisc(_ name: String, drive: Int, path: String?) async throws {
-        if let running = Self.runningVMs[name], !running.didCleanup {
+        if let running = Self.running(name), !running.didCleanup {
             try await running.changeDisc(drive: drive, path: path)
             return
         }

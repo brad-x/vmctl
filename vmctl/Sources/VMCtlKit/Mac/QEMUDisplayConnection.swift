@@ -27,7 +27,7 @@ public struct QEMUPointer: Equatable {
 /// Talks to the display of a running QEMU, started with `-display vmctl`.
 /// Closing the connection doesn't touch the VM; another one can be made later.
 ///
-/// QEMU's side, and how it works, are in qemu/display/vmctl-display.h: change
+/// QEMU's side, and how it works, are in include/ui/vmctl-display.h of brad/qemu: change
 /// both together.
 public final class QEMUDisplayConnection: @unchecked Sendable {
     private static let version: UInt32 = 1
