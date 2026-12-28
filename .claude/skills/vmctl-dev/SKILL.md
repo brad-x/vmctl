@@ -16,6 +16,9 @@ Repos: `$SRC/vmctl` and `$SRC/macports-custom` (ports `emulators/vmctl`, `net/vm
 - A QEMU VM has a `vmctl start NAME --foreground` process that stays with it, starts vmnet-helper, swtpm and virtiofsd, and cleans up. The app starts it through `Contents/MacOS/vmctl-cli` in its bundle.
 - The app target's default actor isolation is `nonisolated`, as in the package. Slow work goes through `inBackground` / `QEMUManager.withVM`.
 
+- The self-contained app has its own programs in `Contents/Resources/qemu` (`BundledPrograms.swift`). They come before MacPorts' and Homebrew's; `VMCTL_PROGRAMS=<folder>` overrides them and an empty value turns them off; a VM's `QEMU_CUSTOM_BINARY` wins over all. The packages from MacPorts and Homebrew build without it and use other ports and formulae.
+- vmctl's own window for QEMU VMs: `QEMUDisplay*.swift` and QEMU's `-display vmctl` (in brad/qemu). `retina=off` in `DISPLAY_TYPE` is vmctl's own option and never reaches QEMU.
+
 ## Rules
 - Code should be readable for someone with 1-3 years of Swift: small well-named types and functions, comments that say why.
 - **QMP only**, never QEMU's text monitor. A QMP socket serves one client; macOS refuses a second one (`ECONNREFUSED`), which doesn't mean that QEMU is shutting down. Only a missing socket does.
@@ -44,6 +47,20 @@ Repos: `$SRC/vmctl` and `$SRC/macports-custom` (ports `emulators/vmctl`, `net/vm
 - Screenshot: `$GLTEST/tools/winid vmctl` → id of the `[vmctl]` window → `screencapture -x -o -l <id> f.png; sips -Z 1100 f.png`, scp back, Read it. `-l` also captures a window that isn't on screen.
 - No clicking over ssh. To run the app's own actions, build it with a temporary file that is never committed: a function called from ContentView's `.onAppear` when an environment variable is set, which calls QEMUManager, VMLibrary and VMManager and writes a log. Remove it before committing, and say in the PR that no buttons were clicked.
 - On the Intel Mac a Virtualization VM with an empty disk stops at once ("Internal Virtualization error").
+
+## Release the self-contained app
+
+Minimum macOS 26. Made on the Intel Mac for both processors; `qemu/README.md` explains the QEMU part.
+1. Once the PRs are merged, check out `origin/main` in a clean tree and run `./package.sh <version>`. `Release/<version>` gets the pkg, the zip (app only), the source archive and `SHA256SUMS`. `TRIAL=1` allows uncommitted changes for a trial.
+2. Tag that commit `v<version>` (annotated) and push the tag.
+3. Create a **draft** release and attach **all four files**: `tea release create v<version> --repo brad/vmctl --title "vmctl <version>" --note-file <notes> --draft -a <file> …`; add a missing one with `tea release assets create`. The source archive is a licence obligation: never publish the app without it. It's over 400 MB, and Gitea needs the memory and `/tmp` space for it.
+4. Publish: `tea api -X PATCH --data '{"draft": false}' /repos/brad/vmctl/releases/<id>`. Download the files again and check them with `SHA256SUMS`.
+5. Bump `version` and `sha256` (of the **pkg**) in `homebrew-custom/Casks/vmctl-app.rb`. In a disposable macOS VM: `brew style`, `brew audit --cask`, install, install over an existing copy, uninstall.
+
+Gatekeeper: the release is signed ad hoc and isn't notarised.
+- The cask uses `pkg`, not `app`: Homebrew runs Apple's `installer`, which isn't blocked and leaves no quarantine mark. As an `app` cask, macOS blocked the app and killed the `vmctl` command without a message.
+- A pkg from a browser must be allowed once (System Settings > Privacy & Security > Open Anyway). The zip needs `xattr -dr com.apple.quarantine` on the app.
+- A locally built pkg shows none of this. To test, copy it to the VM and set `com.apple.quarantine` yourself.
 
 ## Open release pull requests
 
