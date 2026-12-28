@@ -27,6 +27,7 @@ while read -r name _; do
         *) take "$name" "$work/$2/build/$name" ;;
     esac
 done < sources.list
+[ ! -f ../LICENSE ] || take vmctl "$(cd .. && pwd)"
 take qemu "$work/qemu"
 if [ -d "$work/arm64/engine" ]; then
     take HybridHypervisor "$work/arm64/engine"
