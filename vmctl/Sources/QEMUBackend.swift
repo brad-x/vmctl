@@ -47,6 +47,9 @@ struct QEMUVMEntry: Identifiable, Equatable {
         }
     }
 
+    /// Whether it was started for a window of vmctl's own, open or not
+    var hasOwnWindow: Bool { vm.displaySocket != nil }
+
     /// QEMU's name for it, also one that vmctl can't run
     var architecture: String { config.architectureName ?? QEMUArchitecture.x86.rawValue }
 
@@ -132,11 +135,14 @@ class QEMUManager: ObservableObject {
     // MARK: Actions
 
     func start(_ name: String, window: Bool) async {
-        await perform(name) { vm in
+        let started = await perform(name) { vm in
             guard let vmctl = Bundle.main.url(forAuxiliaryExecutable: "vmctl-cli") else {
                 throw VMCtlError.configError("vmctl-cli is missing in this app: install it again")
             }
             _ = try vm.startInBackground(window: window, vmctl: vmctl)
+        }
+        if started, window, let vm = vms.first(where: { $0.name == name }), vm.hasOwnWindow {
+            showDisplay(vm)
         }
     }
 
@@ -170,15 +176,34 @@ class QEMUManager: ObservableObject {
         }
     }
 
-    /// Bring the VM's QEMU window to the front. QEMU draws its own Cocoa
-    /// window, so there is nothing to embed; activate its process instead.
+    /// The windows of VMs started for one of ours; closed ones aren't here
+    private var windows: [String: QEMUDisplayWindow] = [:]
+
+    /// Show the VM's window: ours, which may have been closed since the VM
+    /// started, or the one QEMU made itself.
     func showDisplay(_ vm: QEMUVMEntry) {
-        guard let pid = vm.pid,
-              let app = NSRunningApplication(processIdentifier: pid_t(pid)) else {
-            lastError = "\(vm.name) has no window: start it with GUI on to get one"
-            return
+        if let window = windows[vm.name] {
+            window.show()
+        } else if let socket = vm.vm.displaySocket {
+            openWindow(vm.name, socket: socket)
+        } else if let pid = vm.pid, let app = NSRunningApplication(processIdentifier: pid_t(pid)) {
+            app.activate()
+        } else {
+            lastError = "\(vm.name) has no window: start it with one to get it"
         }
-        app.activate()
+    }
+
+    private func openWindow(_ name: String, socket: String) {
+        do {
+            windows[name] = try QEMUDisplayWindow(name: name, socket: socket, stop: { [weak self] gently in
+                Task { if gently { await self?.stop(name) } else { await self?.turnOff(name) } }
+            }, onClose: { [weak self] in
+                self?.windows[name] = nil
+                Task { await self?.refresh() }
+            })
+        } catch {
+            lastError = error.localizedDescription
+        }
     }
 }
 

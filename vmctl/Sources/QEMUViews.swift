@@ -122,6 +122,7 @@ struct QEMUDetailView: View {
     /// Whether the running VM has a QEMU window (a regular app process);
     /// started without one it has only the VNC console.
     private var runningWithWindow: Bool {
+        if vm.hasOwnWindow { return true }
         guard let pid = vm.pid,
               let app = NSRunningApplication(processIdentifier: pid_t(pid)) else { return false }
         return app.activationPolicy == .regular
@@ -175,6 +176,21 @@ struct QEMUDetailView: View {
     private var firmwareOptionsApply: Bool {
         vm.config.firmwareType != "bios"
             && (vm.architecture == "x86_64" || vm.architecture == "aarch64")
+    }
+
+    /// What shows the VM at its next start
+    private enum Console { case vmctlWindow, qemuWindow, vnc }
+
+    private var usesOwnWindow: Bool { editDisplay.prefix { $0 != "," } == "vmctl" }
+
+    private var console: Binding<Console> {
+        Binding(get: { !enableGUI ? .vnc : usesOwnWindow ? .vmctlWindow : .qemuWindow },
+                set: { console in
+            enableGUI = console != .vnc
+            guard console != .vnc, (console == .vmctlWindow) != usesOwnWindow else { return }
+            editDisplay = console == .vmctlWindow ? "vmctl" : "cocoa,show-cursor=off"
+            save { $0.displayType = editDisplay }
+        })
     }
 
     private var isCocoa: Bool {
@@ -465,17 +481,19 @@ struct QEMUDetailView: View {
                     GridRow {
                         lbl("Console")
                         if vm.isRunning {
-                            Text(runningWithWindow ? "QEMU window" : vncDescription)
+                            Text(vm.hasOwnWindow ? "Window" : runningWithWindow ? "QEMU's window" : vncDescription)
                                 .font(.system(size: 12))
                         } else {
-                            Picker("", selection: $enableGUI) {
-                                Text("QEMU window").tag(true)
-                                Text("VNC").tag(false)
+                            Picker("", selection: console) {
+                                Text("Window").tag(Console.vmctlWindow)
+                                Text("QEMU's window").tag(Console.qemuWindow)
+                                Text("VNC").tag(Console.vnc)
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
-                            .frame(width: 200)
-                            .help("How the next start shows the VM")
+                            .frame(width: 280)
+                            .help("How the next start shows the VM. Only the first keeps it running when "
+                                + "you close the window; it needs vmctl's own QEMU.")
                             .onChange(of: enableGUI) { v in
                                 UserDefaults.standard.set(v, forKey: guiDefaultsKey)
                             }
@@ -489,7 +507,7 @@ struct QEMUDetailView: View {
                                 .textSelection(.enabled)
                         }
                     }
-                    if showsWindow {
+                    if showsWindow && !usesOwnWindow {
                         GridRow {
                             lbl("Display")
                             HStack(spacing: 16) {

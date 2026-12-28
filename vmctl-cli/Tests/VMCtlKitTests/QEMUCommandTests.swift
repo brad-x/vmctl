@@ -215,6 +215,14 @@ final class QEMUCommandTests: XCTestCase {
         XCTAssertEqual(overVNC.warnings.count, 1)
     }
 
+    func testOwnWindowGetsASocket() throws {
+        let display = values("-display", in: try command("DISPLAY_TYPE: vmctl\nGRAPHICS_DRIVER: virtio-vga-gl",
+                                                         window: true))
+        XCTAssertEqual(display.count, 1)
+        XCTAssertTrue(display[0].hasPrefix("vmctl,socket=/"), display[0])
+        XCTAssertTrue(display[0].hasSuffix("/display.sock,gl=es"), display[0])
+    }
+
     // MARK: Words
 
     func testShellWords() throws {
