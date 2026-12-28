@@ -18,9 +18,12 @@ target=${1:-$work/qemu}
 mkdir -p "$work"
 [ ! -e "$target" ] || { echo "$target exists already: remove it first" >&2; exit 1; }
 
-if [ -d "$work/ports" ]; then git -C "$work/ports" fetch -q
-else git clone -q "$PORTS" "$work/ports"; fi
-git -C "$work/ports" checkout -q "$PORTS_COMMIT"
+# In a source archive of vmctl it's there, without its history
+if [ ! -d "$work/ports" ]; then git clone -q "$PORTS" "$work/ports"; fi
+if [ -d "$work/ports/.git" ]; then
+    git -C "$work/ports" cat-file -e "$PORTS_COMMIT^{commit}" 2> /dev/null || git -C "$work/ports" fetch -q
+    git -C "$work/ports" checkout -q "$PORTS_COMMIT"
+fi
 portfile=$work/ports/$port/Portfile
 
 version=$(awk '$1 == "version" { print $2; exit }' "$portfile")
@@ -28,6 +31,14 @@ checksum=$(awk '$1 == "sha256" { print $2; exit }' "$portfile")
 archive=$work/qemu-$version.tar.xz
 [ -f "$archive" ] || curl -fL -o "$archive" "https://download.qemu.org/qemu-$version.tar.xz"
 echo "$checksum  $archive" | shasum -a 256 -c -
+
+# The x86 engine for Apple silicon, of the release that goes with the patches
+engine=$(awk '$1 == "set" && $2 == "engine_tag" { print $3 }' "$portfile")
+checksum=$(awk '$1 == "sha256" { print $2 }' "$portfile" | sed -n 2p)
+[ -f "$work/$engine.tar.gz" ] || curl -fL -o "$work/$engine.tar.gz" \
+    "https://git.brad-x.com/brad/HybridHypervisor/archive/$engine.tar.gz"
+echo "$checksum  $work/$engine.tar.gz" | shasum -a 256 -c -
+ln -sf "$engine.tar.gz" "$work/engine.tar.gz"
 
 mkdir -p "$target"
 tar -xf "$archive" -C "$target" --strip-components 1

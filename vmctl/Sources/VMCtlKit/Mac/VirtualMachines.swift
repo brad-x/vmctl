@@ -33,17 +33,10 @@ extension VMCtl {
         return missing
     }
 
-    /// vmnet-helper needs root (sudo) on macOS 15 and earlier; from macOS 26
-    /// it runs as the user and must not be run with sudo.
-    public static var vmnetHelperNeedsRoot: Bool {
-        ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26
-    }
-
     private static func findVmnetHelper() -> String? {
-        // Root-owned locations first: on macOS 15 and earlier the helper
-        // runs as root through sudo. MacPorts before the upstream
-        // installer's /opt/vmnet-helper, which may be an older release
-        // without macOS 26 support.
+        if let program = BundledPrograms.find("vmnet-helper") { return program }
+        // MacPorts before the upstream installer's /opt/vmnet-helper, which
+        // may be an older release without macOS 26 support
         let knownPaths = [
             "/opt/local/bin/vmnet-helper",
             "/opt/vmnet-helper/bin/vmnet-helper",
@@ -668,14 +661,8 @@ extension VMCtl {
             }
 
             let proc = Process()
-            if Self.vmnetHelperNeedsRoot {
-                // -n: fail rather than wait for a password nobody can type
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-                proc.arguments = ["-n"] + args
-            } else {
-                proc.executableURL = URL(fileURLWithPath: helperBin)
-                proc.arguments = Array(args.dropFirst())
-            }
+            proc.executableURL = URL(fileURLWithPath: helperBin)
+            proc.arguments = Array(args.dropFirst())
             proc.standardOutput = logFH
             proc.standardError = logFH
             proc.environment = env

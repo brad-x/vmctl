@@ -24,6 +24,11 @@ extension VMCtl {
             return p
         }
         if let cliPath { return cliPath }
+        // The self-contained app brings its own, of the same version
+        if BundledPrograms.folder != nil, let app = Bundle.main.executableURL?.resolvingSymlinksInPath() {
+            let cli = app.deletingLastPathComponent().appendingPathComponent("vmctl-cli").path
+            if FileManager.default.isExecutableFile(atPath: cli) { return cli }
+        }
         let candidates = ["/opt/local/bin/vmctl", "/opt/homebrew/bin/vmctl", "/usr/local/bin/vmctl"]
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }

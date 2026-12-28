@@ -35,7 +35,7 @@ public final class QEMURunner {
         let qemu = Process()
         qemu.executableURL = URL(fileURLWithPath: command.program)
         qemu.arguments = command.arguments
-        qemu.environment = environment
+        qemu.environment = environment(for: command.program)
         qemu.standardInput = FileHandle.nullDevice
         disableAppNap(for: command.program)
         try qemu.run()
@@ -83,14 +83,18 @@ public final class QEMURunner {
 
     // MARK: Environment
 
-    private var environment: [String: String] {
+    private func environment(for program: String) -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         // For SDL windows: let the screen saver start, and scale smoothly
         environment["SDL_VIDEO_ALLOW_SCREENSAVER"] = "1"
         environment["SDL_RENDER_SCALE_QUALITY"] = "linear"
         guard host.isMac else { return environment }
 
-        environment["XDG_DATA_DIRS"] = dataDirectories(from: environment["XDG_DATA_DIRS"])
+        if host.isBundled(program) {
+            environment.merge(BundledPrograms.environment) { ours, _ in ours }
+        } else {
+            environment["XDG_DATA_DIRS"] = dataDirectories(from: environment["XDG_DATA_DIRS"])
+        }
         // On a Mac with several GPUs, QEMU's window and the guest's 3D have to
         // use the same one
         if let gpu = vm.config.gpu, !gpu.isEmpty, vm.config.uses3D {

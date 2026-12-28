@@ -8,7 +8,7 @@ public protocol QEMUHost {
     var processor: String { get }
 
     func fileExists(_ path: String) -> Bool
-    /// The full path of a program on the PATH
+    /// The full path of a program: the one in vmctl.app, or on the PATH
     func findProgram(_ name: String) -> String?
     /// Whether a QEMU program knows a type of device
     func qemuHasDevice(_ device: String, program: String) -> Bool
@@ -16,7 +16,10 @@ public protocol QEMUHost {
     func deviceFile(forDisk path: String) -> String
     /// macOS: the program that connects a VM to a network without root
     var vmnetHelper: String? { get }
-    var vmnetHelperNeedsRoot: Bool { get }
+    /// The firmware that came with vmctl, if any
+    var bundledFirmware: String? { get }
+    /// Whether a program is the one that came with vmctl
+    func isBundled(_ program: String) -> Bool
     /// Linux: the bridge that VMs on this subnet share, set up if possible; nil
     /// if it isn't, as that takes root
     func bridge(forSubnet subnet: String) -> String?
@@ -45,6 +48,7 @@ public struct ThisComputer: QEMUHost {
     }
 
     public func findProgram(_ name: String) -> String? {
+        if let program = BundledPrograms.find(name) { return program }
         let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
         // Apps don't get the PATH that a terminal has
         let others = ["/opt/local/bin", "/opt/local/sbin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/sbin",
@@ -69,6 +73,7 @@ public struct ThisComputer: QEMUHost {
     }
 
     public var vmnetHelper: String? {
+        if let program = BundledPrograms.find("vmnet-helper") { return program }
         // MacPorts first: the installer's own folder in /opt may hold an
         // older release, which can't run on macOS 26
         let places = [
@@ -82,10 +87,9 @@ public struct ThisComputer: QEMUHost {
             ?? findProgram("vmnet-helper")
     }
 
-    /// From macOS 26 on it runs as the user.
-    public var vmnetHelperNeedsRoot: Bool {
-        ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26
-    }
+    public var bundledFirmware: String? { BundledPrograms.firmware }
+
+    public func isBundled(_ program: String) -> Bool { BundledPrograms.contains(program) }
 
     public func bridge(forSubnet subnet: String) -> String? {
         if let bridge = HostNetworkSetup.workingBridge(forSubnet: subnet) { return bridge }

@@ -12,7 +12,7 @@ let cliExcludes = ["Mac"]
 
 let package = Package(
     name: "vmctl",
-    platforms: [.macOS("15.0")],
+    platforms: [.macOS("26.0")],
     products: [
         .library(name: "VMCtlKit", targets: ["VMCtlKit"]),
         .executable(name: "vmctl-cli", targets: ["vmctl-cli"]),

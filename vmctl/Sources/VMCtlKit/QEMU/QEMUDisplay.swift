@@ -5,6 +5,10 @@ import Foundation
 extension QEMUCommandBuilder {
     mutating func addDisplay() {
         var display = showsWindow ? config.displayType ?? defaultWindow : vncDisplay()
+        if kind(of: display) == "sdl", host.isMac, host.isBundled(program) {
+            warnings.append("the QEMU in vmctl.app has no SDL display: using QEMU's own window")
+            display = defaultWindow
+        }
         if kind(of: display) == Self.ownWindow { display += ",socket=\(path(Self.displaySocket).asQEMUValue)" }
         if config.uses3D { display += openGLOption(for: display) }
         if kind(of: display) == "spice-app" || kind(of: display) == "spice" { addSpiceAgent() }

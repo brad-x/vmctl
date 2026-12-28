@@ -5,8 +5,12 @@ struct QEMUFirmware {
     let architecture: QEMUArchitecture
     let host: QEMUHost
 
+    private var directories: [String] {
+        (host.bundledFirmware.map { [$0] } ?? []) + Self.installed
+    }
+
     /// Where QEMU installations and distributions put firmware
-    private static let directories = [
+    private static let installed = [
         "/usr/share/qemu",
         "/usr/share/edk2-ovmf",
         "/usr/share/OVMF",              // Debian, Ubuntu
@@ -64,7 +68,7 @@ struct QEMUFirmware {
     var secureSettingsFile: String? { secureFiles?.settings }
 
     private var secureFiles: (code: String, settings: String)? {
-        for directory in Self.directories {
+        for directory in directories {
             for (code, settings) in secureNames
             where host.fileExists("\(directory)/\(code)") && host.fileExists("\(directory)/\(settings)") {
                 return ("\(directory)/\(code)", "\(directory)/\(settings)")
@@ -74,7 +78,7 @@ struct QEMUFirmware {
     }
 
     private func firstFile(named names: [String]) -> String? {
-        for directory in Self.directories {
+        for directory in directories {
             for name in names where host.fileExists("\(directory)/\(name)") {
                 return "\(directory)/\(name)"
             }

@@ -15,11 +15,14 @@ private struct FakeComputer: QEMUHost {
     ]
     var devices: Set<String> = []
     var vmnetHelper: String? = "/opt/local/bin/vmnet-helper"
-    var vmnetHelperNeedsRoot = false
+    /// As in vmctl.app, with its own QEMU
+    var bundle: String?
+    var bundledFirmware: String? { bundle.map { $0 + "/share/qemu" } }
+    func isBundled(_ program: String) -> Bool { bundle.map { program.hasPrefix($0) } ?? false }
     var bridges: [String: String] = [:]
 
     func fileExists(_ path: String) -> Bool { files.contains(path) }
-    func findProgram(_ name: String) -> String? { "/opt/local/bin/" + name }
+    func findProgram(_ name: String) -> String? { (bundle ?? "/opt/local") + "/bin/" + name }
     func qemuHasDevice(_ device: String, program: String) -> Bool { devices.contains(device) }
     func deviceFile(forDisk path: String) -> String { path }
     func bridge(forSubnet subnet: String) -> String? { bridges[subnet] }
@@ -221,6 +224,23 @@ final class QEMUCommandTests: XCTestCase {
         XCTAssertEqual(display.count, 1)
         XCTAssertTrue(display[0].hasPrefix("vmctl,socket=/"), display[0])
         XCTAssertTrue(display[0].hasSuffix("/display.sock,gl=es"), display[0])
+    }
+
+    func testBundledQEMUBringsItsOwnFirmwareAndHasNoSDL() throws {
+        var computer = FakeComputer()
+        computer.bundle = "/Applications/vmctl.app/Contents/Resources/qemu"
+        computer.files.insert(computer.bundle! + "/share/qemu/edk2-x86_64-code.fd")
+        let settings = "FIRMWARE_TYPE: efi\nDISPLAY_TYPE: sdl\nGRAPHICS_DRIVER: virtio-vga-gl"
+        let command = try command(settings, window: true, on: computer)
+        XCTAssertEqual(command.program, computer.bundle! + "/bin/qemu-system-x86_64")
+        XCTAssertTrue(command.arguments.contains { $0.contains(computer.bundle! + "/share/qemu/edk2-x86_64-code.fd") })
+        XCTAssertEqual(values("-display", in: command), ["cocoa,show-cursor=off,gl=es"])
+        XCTAssertEqual(command.warnings.count, 1)
+        // One of its own choice stays
+        let other = try self.command(settings + "\nQEMU_CUSTOM_BINARY: /opt/local/bin/qemu-system-x86_64",
+                                     window: true, on: computer)
+        XCTAssertEqual(other.program, "/opt/local/bin/qemu-system-x86_64")
+        XCTAssertEqual(values("-display", in: other), ["sdl,gl=es"])
     }
 
     // MARK: Words
