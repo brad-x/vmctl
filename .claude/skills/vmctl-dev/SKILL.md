@@ -16,7 +16,7 @@ Repos: `$SRC/vmctl` and `$SRC/macports-custom` (ports `emulators/vmctl`, `net/vm
 - A QEMU VM has a `vmctl start NAME --foreground` process that stays with it, starts vmnet-helper, swtpm and virtiofsd, and cleans up. The app starts it through `Contents/MacOS/vmctl-cli` in its bundle.
 - The app target's default actor isolation is `nonisolated`, as in the package. Slow work goes through `inBackground` / `QEMUManager.withVM`.
 
-- The self-contained app has its own programs in `Contents/Resources/qemu` (`BundledPrograms.swift`). They come before MacPorts' and Homebrew's; `VMCTL_PROGRAMS=<folder>` overrides them and an empty value turns them off; a VM's `QEMU_CUSTOM_BINARY` wins over all. The packages from MacPorts and Homebrew build without it and use other ports and formulae.
+- The self-contained app has its own programs in `Contents/Resources/qemu` (`BundledPrograms.swift`). They come before MacPorts' and Homebrew's; `VMCTL_PROGRAMS=<folder>` overrides them and an empty value turns them off; a VM's `QEMU_CUSTOM_BINARY` wins over all. The MacPorts port builds without it and uses other ports; Homebrew has only the cask, which installs the released app.
 - vmctl's own window for QEMU VMs: `QEMUDisplay*.swift` and QEMU's `-display vmctl` (in brad/qemu). `retina=off` in `DISPLAY_TYPE` is vmctl's own option and never reaches QEMU.
 
 ## Rules
@@ -76,4 +76,4 @@ Gatekeeper: the release is signed ad hoc and isn't notarised.
 - SwiftPM inside MacPorts: `CFFIXED_USER_HOME`/`HOME` into the work dir, `-packageCachePath`, `-IDEPackageSupportDisableManifestSandbox=YES` (xcodebuild) / `--disable-sandbox` (swift build).
 - Xcode 27 (the test Mac): swiftc's macro plugin sandbox (SwiftUI @State) also can't nest in MacPorts' → `OTHER_SWIFT_FLAGS=-disable-sandbox`; SwiftPM multi-arch output moved to .build/out (use --show-bin-path); Xcode 27 resolves vmctl-cli as a local package with the app, so their package versions must agree. Test port builds on BOTH Macs (Xcode 26.3 on the Intel Mac, 27 on the test Mac).
 - vmnet-helper must be signed with upstream's `building/entitlements.plist` or it fails as a user on macOS 26+ (`VMNET_FAILURE`).
-- When vmctl changes, bump `git.branch` (commit) and `version` in its port, and the formula's `revision:`/`version` in homebrew-custom (both package managers, every time). A second bump on the same date keeps the version and raises `revision` (port) / adds `revision N` (formula).
+- With every vmctl release, bump both package managers: `git.branch` (the tag's commit) and `version` in the port, and `version` and `sha256` in the cask `vmctl-app` (see "Release the self-contained app"). There is no vmctl formula any more: `tap_migrations.json` in homebrew-custom leads from its name to the cask. A change to the port alone raises `revision`.
