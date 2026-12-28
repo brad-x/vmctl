@@ -51,8 +51,8 @@ for patch in $(grep -oE '(^|[[:space:]])patch-[A-Za-z0-9._-]+\.diff' "$portfile"
     patch -p1 -s --no-backup-if-mismatch < "$work/ports/$port/files/$patch"
 done
 
-# Our display. Links, so that a change in display/ only needs a new build
-for patch in "$here"/display/*.patch; do
+# Our fixes, and our display. Links, so that a change in display/ only needs a new build
+for patch in "$here"/patches/qemu/*.patch "$here"/display/*.patch; do
     echo "${patch##*/}"
     patch -p1 -s --no-backup-if-mismatch < "$patch"
 done

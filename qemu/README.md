@@ -7,7 +7,7 @@ vmctl.app brings its own QEMU, so that nothing else has to be installed. `../pac
 Each one runs those that it needs, and doesn't repeat what is done. Everything they make is in `.work/`, which git ignores. One Mac builds for both processors.
 
 - `sources.list` names every library, with its version, checksum and address. `fetch.sh` downloads them.
-- `libraries.sh arm64|x86_64` builds the libraries, and the programs beside QEMU: `swtpm` and `vmnet-helper`. Our patches for them are in `patches/`.
+- `libraries.sh arm64|x86_64` builds the libraries, and the programs beside QEMU: `swtpm` and `vmnet-helper`. Our patches for them are in `patches/`, and our fixes for QEMU in `patches/qemu/`.
 - `source.sh` fetches QEMU and the HybridHypervisor engine. The patches are those of the qemu-hvdbt port, from one commit of macports-custom, and then ours in `display/`.
 - `build.sh arm64|x86_64` builds QEMU. The engine is in the one for Apple silicon.
 - `bundle.sh universal` puts together what goes into the app, and checks that it needs nothing from elsewhere and no newer macOS.
@@ -33,5 +33,4 @@ QEMU is under the GPL, version 2, and several libraries are under the LGPL. Whoe
 
 ## To do
 
-- Vulkan guests on Intel Macs end QEMU 11.2 with `HV_ERROR` in `accel/hvf/hvf-all.c`, with `-display cocoa` too.
 - Clipboard sharing, several screens, and a Retina setting for the window.

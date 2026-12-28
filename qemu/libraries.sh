@@ -151,7 +151,6 @@ build_vulkan-loader() { with_cmake -DBUILD_TESTS=OFF -DFALLBACK_DATA_DIRS=/usr/l
 build_moltenvk() {
     local from=MoltenVK/dylib/macOS
     lipo -thin "$arch" $from/libMoltenVK.dylib -output "$prefix/lib/libMoltenVK.dylib"
-    install_name_tool -id "$prefix/lib/libMoltenVK.dylib" "$prefix/lib/libMoltenVK.dylib"
     mkdir -p "$prefix/share/vulkan/icd.d"
     sed 's|"\./libMoltenVK|"../../../lib/libMoltenVK|' $from/MoltenVK_icd.json \
         > "$prefix/share/vulkan/icd.d/MoltenVK_icd.json"
