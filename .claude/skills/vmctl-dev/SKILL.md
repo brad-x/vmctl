@@ -1,13 +1,21 @@
 ---
 name: vmctl-dev
-description: Change, build and test vmctl (the SwiftUI app and the command line for Virtualization.framework and QEMU VMs, on macOS and Linux) and its packages (vmctl, vmnet-helper, py-virt-firmware) without touching the user's real VMs. Use for any vmctl change, a package bump, or testing the app on the test Mac.
+description: Change, build, test and release vmctl (the SwiftUI app and the command line for Virtualization.framework and QEMU VMs, on macOS and Linux), with the QEMU it brings along, its MacPorts port and its Homebrew cask, without touching the user's real VMs. Use for any vmctl change, a new release, a package bump, or testing the app on the test Mac.
 ---
 
 # vmctl development
 
 > **Machines and paths.** This names roles, not machines: **the test Mac** (Apple silicon, macOS 27, Xcode 27, reached with `ssh $TEST_MAC`) and **the Intel Mac** (macOS 26, Xcode 26.3, where Claude's shell runs). `$SRC` is where the repositories are checked out, `$BENCH` the engine test bench on the test Mac, `$GLTEST` the GL test directory (test disk images, `run*.sh`, `tools/winid`, a CGWindowList helper that prints window ids) and `$W11D_TOOLS` the Windows debugging tools. Keep your own host names, paths and addresses in your Claude memory or a `CLAUDE.local.md`, not in this repository.
 
-Repos: `$SRC/vmctl` and `$SRC/macports-custom` (ports `emulators/vmctl`, `net/vmnet-helper`, `python/py-virt-firmware`, `emulators/qemu-hvdbt`). Every change: branch + `tea pr create --repo brad/<repo>`. The user merges. qemuctl and qemu-netctl were retired on 2026-12-27: vmctl does what they did.
+| What | Where |
+|---|---|
+| vmctl: the app, the command, and the scripts for the QEMU inside the app (`qemu/`) | `$SRC/vmctl`, git.brad-x.com/brad/vmctl |
+| Changes to QEMU, and the x86 engine | git.brad-x.com/brad/qemu and brad/HybridHypervisor (`qemu-hvdbt` skill) |
+| Port `emulators/vmctl`, and those it uses: `emulators/qemu-hvdbt`, `net/vmnet-helper`, `python/py-virt-firmware` | `$SRC/macports-custom` |
+| Cask `vmctl-app` | homebrew-custom on GitHub, `Casks/vmctl-app.rb` |
+| Product page | brad/brad-x.com, `static/vmctl/` (`vmctl-product-page` skill) |
+
+Every change: branch + `tea pr create --repo brad/<repo>` (`gh` for homebrew-custom). The user merges. qemuctl and qemu-netctl were retired on 2026-12-27: vmctl does what they did.
 
 ## Layout
 - `vmctl/Sources/VMCtlKit` is the shared code; the CLI's `vmctl-cli/Sources/VMCtlKit` is a symlink to it. The app compiles it into itself (no separate module), so type names must not clash with the app's.
@@ -15,7 +23,6 @@ Repos: `$SRC/vmctl` and `$SRC/macports-custom` (ports `emulators/vmctl`, `net/vm
 - `vmctl-cli/Sources/vmctl-cli`: the commands. **Declare each command once**, with `#if os(macOS)` only around the Virtualization part; never one copy per platform.
 - A QEMU VM has a `vmctl start NAME --foreground` process that stays with it, starts vmnet-helper, swtpm and virtiofsd, and cleans up. The app starts it through `Contents/MacOS/vmctl-cli` in its bundle.
 - The app target's default actor isolation is `nonisolated`, as in the package. Slow work goes through `inBackground` / `QEMUManager.withVM`.
-
 - The self-contained app has its own programs in `Contents/Resources/qemu` (`BundledPrograms.swift`). They come before MacPorts' and Homebrew's; `VMCTL_PROGRAMS=<folder>` overrides them and an empty value turns them off; a VM's `QEMU_CUSTOM_BINARY` wins over all. The MacPorts port builds without it and uses other ports; Homebrew has only the cask, which installs the released app.
 - vmctl's own window for QEMU VMs: `QEMUDisplay*.swift` and QEMU's `-display vmctl` (in brad/qemu). `retina=off` in `DISPLAY_TYPE` is vmctl's own option and never reaches QEMU.
 
@@ -36,7 +43,7 @@ Repos: `$SRC/vmctl` and `$SRC/macports-custom` (ports `emulators/vmctl`, `net/vm
 ## Test QEMU VMs
 - On the test Mac, put MacPorts on the PATH first (`export PATH=/opt/local/bin:$PATH`). When you replace a binary there, `rm` the old one first: macOS kills a program whose file was overwritten in place, without a message.
 - `vmctl qemu-command NAME [--gui]` shows a VM's QEMU command without starting it. After a change to the command builder, compare its output with that of the last release for copies of all real configs.
-- Real boots: overlay the test disks, never the originals: `qemu-img create -f qcow2 -b $GLTEST/disk-amd64.qcow2 -F qcow2 /tmp/x/VM/root` (x86, BIOS boot, cloud-init user `tester`, provisioned for MAC "52:54:00:12:34:56"). `vmctl list` shows a guest's IP address, `vmctl screenshot` its screen.
+- Real boots: overlay the test disks, never the originals: `qemu-img create -f qcow2 -b $GLTEST/disk-amd64.qcow2 -F qcow2 /tmp/x/VM/root` (x86, BIOS boot, cloud-init user `tester`, provisioned for MAC "52:54:00:12:34:56"). `vmctl list` shows a guest's IP address, `vmctl screenshot NAME --output FILE` its screen. `boot-test.sh` does all of this for one VM.
 - Write multi-step tests as a bash or Python script (zsh doesn't word-split `$VAR`).
 - 68k VMs need a `Quadra800.ROM` in their folder. Work with copies of the user's.
 - Clean up `/tmp/x` and processes afterwards (`pgrep -fl /tmp/x`).
@@ -48,23 +55,43 @@ Repos: `$SRC/vmctl` and `$SRC/macports-custom` (ports `emulators/vmctl`, `net/vm
 - No clicking over ssh. To run the app's own actions, build it with a temporary file that is never committed: a function called from ContentView's `.onAppear` when an environment variable is set, which calls QEMUManager, VMLibrary and VMManager and writes a log. Remove it before committing, and say in the PR that no buttons were clicked.
 - On the Intel Mac a Virtualization VM with an empty disk stops at once ("Internal Virtualization error").
 
-## Release the self-contained app
+## Three kinds of build
 
-Minimum macOS 26. Made on the Intel Mac for both processors; `qemu/README.md` explains the QEMU part.
-1. Once the PRs are merged, check out `origin/main` in a clean tree and run `./package.sh <version>`. `Release/<version>` gets the pkg, the zip (app only), the source archive and `SHA256SUMS`. `TRIAL=1` allows uncommitted changes for a trial.
-2. Tag that commit `v<version>` (annotated) and push the tag.
-3. Create a **draft** release and attach **all four files**: `tea release create v<version> --repo brad/vmctl --title "vmctl <version>" --note-file <notes> --draft -a <file> …`; add a missing one with `tea release assets create`. The source archive is a licence obligation: never publish the app without it. It's over 400 MB, and Gitea needs the memory and `/tmp` space for it.
-4. Publish: `tea api -X PATCH --data '{"draft": false}' /repos/brad/vmctl/releases/<id>`. Download the files again and check them with `SHA256SUMS`.
-5. Bump `version` and `sha256` (of the **pkg**) in `homebrew-custom/Casks/vmctl-app.rb`. In a disposable macOS VM: `brew style`, `brew audit --cask`, install, install over an existing copy, uninstall.
+| Build | Made with | QEMU |
+|---|---|---|
+| Released app: pkg, zip | `./package.sh <version>` on the Intel Mac, for both processors | its own, in `Contents/Resources/qemu` |
+| MacPorts port | `port`, on the user's Mac | the ports `qemu-hvdbt`, `swtpm`, `vmnet-helper` |
+| Development | `build.sh`, `swift build` or `xcodebuild` | whatever is installed, or `VMCTL_PROGRAMS` |
 
-Gatekeeper: the release is signed ad hoc and isn't notarised.
+On a Mac, all need macOS 26 or later. The cask installs the released pkg. There is no Homebrew formula any more: `tap_migrations.json` in homebrew-custom leads from its name to the cask.
+
+`qemu/README.md` has the tools it takes and how the QEMU part is built. Everything in it comes from `qemu/sources.list`, by version and checksum: a new QEMU patch file, engine or library reaches the app's users only with a line changed there **and** a new vmctl release.
+
+## Release
+
+The user decides when, and which version. Publishing, and each merge, needs their word.
+
+1. **Prepare.** If QEMU or the engine changed, release those first (`qemu-hvdbt` skill), then change `qemu/sources.list` through a PR. Once all PRs are merged, check out `origin/main` in a clean tree.
+2. **Trial.** `./package.sh <version>-trial1` (`TRIAL=1` allows uncommitted changes) and let the user install the pkg. On both kinds of Mac: a QEMU VM and a Virtualization VM start, vmctl's window shows the guest, 3D works, and on Apple silicon an x86 VM runs with the engine.
+3. **Build.** `./package.sh <version>`. `Release/<version>` gets the pkg, the zip (app only), the source archive and `SHA256SUMS`. The version in the app comes from the argument, nothing in the repository needs a bump.
+4. **Tag** that commit `v<version>` (annotated) and push the tag.
+5. **Upload as a draft**, with **all four files**: `tea release create --repo brad/vmctl --tag v<version> --title "vmctl <version>" --note-file <notes> --draft -a <file> …`; add a missing one with `tea release assets create`. The source archive is a licence obligation: never publish the app without it. It's over 400 MB: watch Gitea's memory while it goes up.
+6. **Publish**: `tea api -X PATCH --data '{"draft": false}' /repos/brad/vmctl/releases/<id>`. Download the files again and check them with `SHA256SUMS`.
+7. **Cask**: `version`, and `sha256` of the **pkg**, in a PR. In a disposable macOS VM: `brew style`, `brew audit --cask`, `brew livecheck`, install from the real URL, install over the previous version, uninstall.
+8. **Port**: `version`, `git.branch` (`git rev-parse v<version>^{commit}`), no `revision`, in a PR. Test as under "Test ports". A change to the port alone raises `revision`.
+9. **Product page**: `vmctl-product-page` skill, after the packages are merged, as it describes them. Merging doesn't publish it.
+10. Afterwards: remove the trials from `Release/` with the user's OK, and note the release in memory.
+
+**Release notes** (the last release is the model): what's new for a user, how to install with Homebrew, the pkg and the zip, known limits, and where the source is. Say what the reader has to do. Don't write that macOS "doesn't block the app": the user finds that sketchy. The notes can be changed later with `tea releases edit --note`, which leaves the files alone.
+
+**Gatekeeper:** the release is signed ad hoc and isn't notarised.
 - The cask uses `pkg`, not `app`: Homebrew runs Apple's `installer`, which isn't blocked and leaves no quarantine mark. As an `app` cask, macOS blocked the app and killed the `vmctl` command without a message.
 - A pkg from a browser must be allowed once (System Settings > Privacy & Security > Open Anyway). The zip needs `xattr -dr com.apple.quarantine` on the app.
 - A locally built pkg shows none of this. To test, copy it to the VM and set `com.apple.quarantine` yourself.
 
-## Open release pull requests
+## Package pull requests
 
-- Fetch the current default branches and confirm the intended source PRs are merged before pinning their merge commits. Use separate PRs for MacPorts and Homebrew. Bump only the packages whose source changed.
+- Fetch the current default branches, and pin only a merged and tagged commit. Use separate PRs for MacPorts and Homebrew.
 - Use the signed-in `tea` profile for Gitea and `gh pr create --repo <owner>/homebrew-custom --body-file <file>` for GitHub. For an HTTPS checkout that does not already use GitHub CLI credentials, use `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin <branch>` to limit the helper to that push.
 - If Gitea DNS fails in a restricted Codex session, try the authorized outside-sandbox route before changing DNS or credentials. `tea issues list` can expose the lookup failure when the issue-detail command panics.
 - Run `port lint --nitpick` and `ruby -c` on the changed package files. Record build and install results separately from syntax and lint checks.
@@ -72,8 +99,8 @@ Gatekeeper: the release is signed ad hoc and isn't notarised.
 ## Test ports
 - `port lint --nitpick` in the port dir; unknown-dependency errors for not-yet-indexed sibling ports are expected.
 - To build ports that depend on each other: push the branch, then in the MacPorts source clone (`/opt/local/var/macports/sources/macports-custom`, brad-owned) `git switch -c <x>-test origin/<branch> && portindex`, `sudo -n port -N destroot <port>`, then restore: `git restore` any copied files, `git switch master && git branch -D <x>-test && git pull --ff-only && portindex`, remove the `work` symlinks MacPorts leaves in port dirs.
-- `port destroot` INSTALLS the run dependencies — tell the user what got installed. A copy of the port directory in `/Users/Shared/<x>/vmctl` is enough to destroot vmctl (`port` drops to the `macports` user, who can't read your home). Then create, start and stop a VM with the binary in the destroot.
+- `port destroot` INSTALLS the run dependencies — tell the user what got installed. A copy of the port directory in `/Users/Shared/<x>/vmctl` is enough to destroot vmctl (`port` drops to the `macports` user, who can't read your home). Then run `boot-test.sh` (this directory) with the `vmctl` in the destroot: it creates, boots and stops a throwaway VM. Check the app's version and signature there too.
+- The port takes any QEMU port that has `qemu-img`, and installs `qemu-hvdbt` when there is none. Only that one can show VMs in vmctl's own window; `qemu-utm10` conflicts with it. Clean up with `port clean --all` and remove the `/Users/Shared` copy.
 - SwiftPM inside MacPorts: `CFFIXED_USER_HOME`/`HOME` into the work dir, `-packageCachePath`, `-IDEPackageSupportDisableManifestSandbox=YES` (xcodebuild) / `--disable-sandbox` (swift build).
 - Xcode 27 (the test Mac): swiftc's macro plugin sandbox (SwiftUI @State) also can't nest in MacPorts' → `OTHER_SWIFT_FLAGS=-disable-sandbox`; SwiftPM multi-arch output moved to .build/out (use --show-bin-path); Xcode 27 resolves vmctl-cli as a local package with the app, so their package versions must agree. Test port builds on BOTH Macs (Xcode 26.3 on the Intel Mac, 27 on the test Mac).
 - vmnet-helper must be signed with upstream's `building/entitlements.plist` or it fails as a user on macOS 26+ (`VMNET_FAILURE`).
-- With every vmctl release, bump both package managers: `git.branch` (the tag's commit) and `version` in the port, and `version` and `sha256` in the cask `vmctl-app` (see "Release the self-contained app"). There is no vmctl formula any more: `tap_migrations.json` in homebrew-custom leads from its name to the cask. A change to the port alone raises `revision`.
