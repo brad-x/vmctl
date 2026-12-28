@@ -152,6 +152,15 @@ public struct QEMUOpticalDrive: Decodable, Equatable {
 }
 
 /// The kinds of computer vmctl can emulate, by QEMU's names.
+extension QEMUConfig {
+    /// Whether a window shows each guest pixel as one pixel of a Retina
+    /// screen: sharp and small. Otherwise it's as large as on other screens.
+    /// On unless turned off, as in QEMU's own window.
+    public var usesRetina: Bool {
+        !(displayType ?? "").split(separator: ",").contains("retina=off")
+    }
+}
+
 public enum QEMUArchitecture: String, CaseIterable {
     case x86 = "x86_64"
     case arm = "aarch64"

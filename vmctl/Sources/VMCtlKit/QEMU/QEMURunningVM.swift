@@ -10,6 +10,13 @@ extension QEMUVM {
         }
     }
 
+    /// The socket where a window of vmctl's own gets the screen, if QEMU was
+    /// started for one
+    public var displaySocket: String? {
+        let socket = path(QEMUCommandBuilder.displaySocket)
+        return isRunning && FileManager.default.fileExists(atPath: socket) ? socket : nil
+    }
+
     // MARK: Network cables
 
     /// Plug a network interface's cable in or out. This isn't saved: after the

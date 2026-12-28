@@ -11,6 +11,12 @@ extension VMCtl {
     /// In-process running VMs, keyed by name
     public static var runningVMs: [String: RunningVM] = [:]
 
+    /// The VM that this process runs under a name, which can have its folder
+    /// in front (macOS/Test)
+    public static func running(_ name: String) -> RunningVM? {
+        runningVMs[name] ?? runningVMs[(name as NSString).lastPathComponent]
+    }
+
     /// Holds strong references to recently-stopped VMs so the Virtualization
     /// framework can finish internal cleanup (especially Metal/GPU teardown)
     /// before the VZVirtualMachine is deallocated.
@@ -33,17 +39,10 @@ extension VMCtl {
         return missing
     }
 
-    /// vmnet-helper needs root (sudo) on macOS 15 and earlier; from macOS 26
-    /// it runs as the user and must not be run with sudo.
-    public static var vmnetHelperNeedsRoot: Bool {
-        ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26
-    }
-
     private static func findVmnetHelper() -> String? {
-        // Root-owned locations first: on macOS 15 and earlier the helper
-        // runs as root through sudo. MacPorts before the upstream
-        // installer's /opt/vmnet-helper, which may be an older release
-        // without macOS 26 support.
+        if let program = BundledPrograms.find("vmnet-helper") { return program }
+        // MacPorts before the upstream installer's /opt/vmnet-helper, which
+        // may be an older release without macOS 26 support
         let knownPaths = [
             "/opt/local/bin/vmnet-helper",
             "/opt/vmnet-helper/bin/vmnet-helper",
@@ -594,7 +593,7 @@ extension VMCtl {
         let paths = vmPaths(dir)
 
         // Check not already running (in-memory)
-        if let running = Self.runningVMs[name], !running.didCleanup,
+        if let running = Self.running(name), !running.didCleanup,
            running.machine.state == .running || running.machine.state == .starting {
             throw VMCtlError.vmAlreadyRunning(name)
         }
@@ -668,14 +667,8 @@ extension VMCtl {
             }
 
             let proc = Process()
-            if Self.vmnetHelperNeedsRoot {
-                // -n: fail rather than wait for a password nobody can type
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-                proc.arguments = ["-n"] + args
-            } else {
-                proc.executableURL = URL(fileURLWithPath: helperBin)
-                proc.arguments = Array(args.dropFirst())
-            }
+            proc.executableURL = URL(fileURLWithPath: helperBin)
+            proc.arguments = Array(args.dropFirst())
             proc.standardOutput = logFH
             proc.standardError = logFH
             proc.environment = env
@@ -795,7 +788,7 @@ extension VMCtl {
     @MainActor
     public func stop(name: String) async throws {
          // In-process VM — use direct ACPI shutdown
-         if let running = Self.runningVMs[name], !running.didCleanup {
+         if let running = Self.running(name), !running.didCleanup {
              await running.performStop(force: false, acpiTimeout: 180)
              return
          }
@@ -818,7 +811,7 @@ extension VMCtl {
     @MainActor
     public func forceStop(name: String) async throws {
          // In-process VM
-         if let running = Self.runningVMs[name], !running.didCleanup {
+         if let running = Self.running(name), !running.didCleanup {
              await running.performStop(force: true)
              return
          }

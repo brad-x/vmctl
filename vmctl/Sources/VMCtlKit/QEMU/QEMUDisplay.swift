@@ -5,10 +5,23 @@ import Foundation
 extension QEMUCommandBuilder {
     mutating func addDisplay() {
         var display = showsWindow ? config.displayType ?? defaultWindow : vncDisplay()
+        if kind(of: display) == "sdl", host.isMac, host.isBundled(program) {
+            warnings.append("the QEMU in vmctl.app has no SDL display: using QEMU's own window")
+            display = defaultWindow
+        }
+        if kind(of: display) == Self.ownWindow {
+            // Retina is up to vmctl's window: QEMU doesn't know the option
+            display = display.split(separator: ",").filter { !$0.hasPrefix("retina=") }.joined(separator: ",")
+            display += ",socket=\(path(Self.displaySocket).asQEMUValue)"
+        }
         if config.uses3D { display += openGLOption(for: display) }
         if kind(of: display) == "spice-app" || kind(of: display) == "spice" { addSpiceAgent() }
         arguments.add("-display", display)
     }
+
+    /// A window of vmctl's own, for which QEMU only shares the screen
+    static let ownWindow = "vmctl"
+    static let displaySocket = "display.sock"
 
     private var defaultWindow: String {
         host.isMac ? "cocoa,show-cursor=off" : "gtk,show-cursor=off"
@@ -38,7 +51,7 @@ extension QEMUCommandBuilder {
     private mutating func openGLOption(for display: String) -> String {
         // On a Mac it's drawn by ANGLE, which only has OpenGL ES
         let option = host.isMac ? ",gl=es" : ",gl=on"
-        let kinds = host.isMac ? ["cocoa", "sdl"] : ["gtk", "sdl", "spice-app", "egl-headless"]
+        let kinds = host.isMac ? ["cocoa", "sdl", Self.ownWindow] : ["gtk", "sdl", "spice-app", "egl-headless"]
         if kinds.contains(kind(of: display)) { return option }
         warnings.append("the graphics device \(config.graphicsDevice ?? "") needs a "
             + "\(kinds.joined(separator: ", ")) display: the VM will probably not start")

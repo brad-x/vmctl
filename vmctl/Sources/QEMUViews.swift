@@ -122,6 +122,7 @@ struct QEMUDetailView: View {
     /// Whether the running VM has a QEMU window (a regular app process);
     /// started without one it has only the VNC console.
     private var runningWithWindow: Bool {
+        if vm.hasOwnWindow { return true }
         guard let pid = vm.pid,
               let app = NSRunningApplication(processIdentifier: pid_t(pid)) else { return false }
         return app.activationPolicy == .regular
@@ -177,6 +178,22 @@ struct QEMUDetailView: View {
             && (vm.architecture == "x86_64" || vm.architecture == "aarch64")
     }
 
+    /// What shows the VM at its next start
+    private enum Console { case vmctlWindow, qemuWindow, vnc }
+
+    private var usesOwnWindow: Bool { editDisplay.prefix { $0 != "," } == "vmctl" }
+
+    private var console: Binding<Console> {
+        Binding(get: { !enableGUI ? .vnc : usesOwnWindow ? .vmctlWindow : .qemuWindow },
+                set: { console in
+            enableGUI = console != .vnc
+            guard console != .vnc, (console == .vmctlWindow) != usesOwnWindow else { return }
+            let retina = displayOption("retina").map { ",retina=" + $0 } ?? ""
+            editDisplay = (console == .vmctlWindow ? "vmctl" : "cocoa,show-cursor=off") + retina
+            save { $0.displayType = editDisplay }
+        })
+    }
+
     private var isCocoa: Bool {
         editDisplay.isEmpty || editDisplay.hasPrefix("cocoa")
     }
@@ -197,7 +214,7 @@ struct QEMUDetailView: View {
         save { $0.displayType = editDisplay }
     }
 
-    /// Retina is on unless retina=off (QEMU's cocoa display); the cursor
+    /// Retina is on unless retina=off, see QEMUConfig.usesRetina; the cursor
     /// shows only with show-cursor=on.
     private var retinaOn: Bool { displayOption("retina") != "off" }
     private var cursorShown: Bool { displayOption("show-cursor") == "on" }
@@ -465,17 +482,19 @@ struct QEMUDetailView: View {
                     GridRow {
                         lbl("Console")
                         if vm.isRunning {
-                            Text(runningWithWindow ? "QEMU window" : vncDescription)
+                            Text(vm.hasOwnWindow ? "Window" : runningWithWindow ? "QEMU's window" : vncDescription)
                                 .font(.system(size: 12))
                         } else {
-                            Picker("", selection: $enableGUI) {
-                                Text("QEMU window").tag(true)
-                                Text("VNC").tag(false)
+                            Picker("", selection: console) {
+                                Text("Window").tag(Console.vmctlWindow)
+                                Text("QEMU's window").tag(Console.qemuWindow)
+                                Text("VNC").tag(Console.vnc)
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
-                            .frame(width: 200)
-                            .help("How the next start shows the VM")
+                            .frame(width: 280)
+                            .help("How the next start shows the VM. Only the first keeps it running when "
+                                + "you close the window; it needs vmctl's own QEMU.")
                             .onChange(of: enableGUI) { v in
                                 UserDefaults.standard.set(v, forKey: guiDefaultsKey)
                             }
@@ -493,15 +512,17 @@ struct QEMUDetailView: View {
                         GridRow {
                             lbl("Display")
                             HStack(spacing: 16) {
-                                if isCocoa {
+                                if isCocoa || usesOwnWindow {
                                     Toggle("Retina Mode", isOn: Binding(
                                         get: { retinaOn },
                                         set: { setDisplayOption("retina", $0 ? "on" : "off") }))
                                         .help("One guest pixel per screen pixel")
                                 }
-                                Toggle("Show Cursor", isOn: Binding(
-                                    get: { cursorShown },
-                                    set: { setDisplayOption("show-cursor", $0 ? "on" : "off") }))
+                                if !usesOwnWindow {
+                                    Toggle("Show Cursor", isOn: Binding(
+                                        get: { cursorShown },
+                                        set: { setDisplayOption("show-cursor", $0 ? "on" : "off") }))
+                                }
                             }
                             .toggleStyle(.checkbox)
                             .disabled(vm.isRunning || isBusy)

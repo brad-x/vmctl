@@ -8,8 +8,6 @@ struct QEMUHelper {
     let arguments: [String]
     let socket: String
     let log: String
-    /// What to tell the user if it doesn't start
-    var advice = ""
 
     /// Start it and wait for its socket.
     func start() throws -> Process {
@@ -28,7 +26,7 @@ struct QEMUHelper {
         while !FileManager.default.fileExists(atPath: socket) {
             if !process.isRunning || Date() >= deadline {
                 process.terminate()
-                throw VMCtlError.configError("\(name) did not start: see \(log)\(advice)")
+                throw VMCtlError.configError("\(name) did not start: see \(log)")
             }
             Thread.sleep(forTimeInterval: 0.05)
         }
@@ -69,17 +67,8 @@ extension QEMUVM {
 
         let options = ["--socket", network.socket] + network.options
         let log = network.socket.replacingOccurrences(of: ".sock", with: ".log")
-        guard host.vmnetHelperNeedsRoot else {
-            return QEMUHelper(name: "vmnet-helper", program: program, arguments: options,
-                              socket: network.socket, log: log)
-        }
-        // -n: fail rather than wait for a password that nobody can type
-        return QEMUHelper(name: "vmnet-helper", program: "/usr/bin/sudo",
-                          arguments: ["-n", program] + options,
-                          socket: network.socket, log: log,
-                          advice: "\nOn this version of macOS it needs sudo without a password, "
-                              + "for example with this line in /etc/sudoers.d/vmnet-helper:\n"
-                              + "  %staff ALL=(root) NOPASSWD: \(program)")
+        return QEMUHelper(name: "vmnet-helper", program: program, arguments: options,
+                          socket: network.socket, log: log)
     }
 
     /// swtpm, a TPM in software. It keeps the VM's keys in the tpm folder.

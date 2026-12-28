@@ -75,46 +75,10 @@ final class QMPClient {
     private static func connectWhenFree(to path: String, timeout: Int) throws -> FileHandle {
         let deadline = Date().addingTimeInterval(TimeInterval(timeout))
         while FileManager.default.fileExists(atPath: path) {
-            if let connection = try connect(to: path, timeout: timeout) { return connection }
+            if let connection = try UnixSocket.connect(to: path, timeout: timeout) { return connection }
             guard Date() < deadline else { throw Failure.noAnswer }
             Thread.sleep(forTimeInterval: 0.02)
         }
         throw Failure.shuttingDown
     }
-
-    /// nil if nobody accepts connections right now
-    private static func connect(to path: String, timeout: Int) throws -> FileHandle? {
-        #if canImport(Glibc)
-        let streamType = Int32(SOCK_STREAM.rawValue)
-        #else
-        let streamType = SOCK_STREAM
-        #endif
-        let descriptor = socket(AF_UNIX, streamType, 0)
-        guard descriptor >= 0 else { throw Failure.noAnswer }
-        let connection = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-
-        var limit = timeval(tv_sec: .init(timeout), tv_usec: 0)
-        setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
-
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let room = MemoryLayout.size(ofValue: address.sun_path)
-        guard path.utf8.count < room else {
-            throw VMCtlError.socketError("the path is too long: \(path)")
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
-
-        let size = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let result = withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                sysConnect(descriptor, $0, size)
-            }
-        }
-        return result == 0 ? connection : nil
-    }
-}
-
-/// The system's connect(), which the method above hides
-private func sysConnect(_ descriptor: Int32, _ address: UnsafePointer<sockaddr>, _ size: socklen_t) -> Int32 {
-    connect(descriptor, address, size)
 }
