@@ -17,6 +17,7 @@ archs=${only:-arm64 x86_64}
 release=$root/Release/$version
 stage=$root/.build/package
 sign=${SIGN:--}
+mkdir -p .build
 
 # The source archive is what is committed
 if [ -n "$(git status --porcelain)" ]; then
