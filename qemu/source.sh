@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 PORTS=${PORTS:-https://git.brad-x.com/brad/macports-custom.git}
-PORTS_COMMIT=d3d98b3                    # qemu-hvdbt 11.2.0 revision 5
+PORTS_COMMIT=531cc0b                    # qemu-hvdbt 11.2.0 revision 6
 port=emulators/qemu-hvdbt
 
 here=$PWD
