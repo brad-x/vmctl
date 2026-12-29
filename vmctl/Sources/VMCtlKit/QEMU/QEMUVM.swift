@@ -75,8 +75,20 @@ public struct QEMUVM: Equatable {
 
     public func pressPowerButton() throws { try send("system_powerdown") }
 
-    /// Like pulling the plug
-    public func turnOff() throws { try send("quit") }
+    /// Like pulling the plug. A QEMU that hangs is ended from outside.
+    /// - patience: how many seconds it gets to answer
+    public func turnOff(patience: Int = 5) throws {
+        guard case .running(let pid) = state else { throw VMCtlError.vmNotRunning(name) }
+        do {
+            try QMPClient(socket: path("qmp.sock"), timeout: patience).run("quit")
+        } catch QMPClient.Failure.shuttingDown {
+            // It was on its way out already, or "quit" was that quick
+        } catch QMPClient.Failure.noAnswer {
+            kill(pid_t(pid), SIGKILL)
+            // It couldn't do this itself, which says that it's off
+            try? FileManager.default.removeItem(atPath: path("qmp.sock"))
+        }
+    }
 
     /// Like the reset button
     public func reset() throws { try send("system_reset") }
