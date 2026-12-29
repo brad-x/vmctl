@@ -29,11 +29,12 @@ struct DockerSystem {
 
 extension VMCtl {
     /// Make a Docker host's system disk if there is none yet, or if it was made
-    /// for other settings. This may download Fedora CoreOS (1 GB).
-    public func prepareDockerSystem(name: String, progress: (String) -> Void = { _ in }) throws {
+    /// for other settings.
+    /// - image: of Fedora CoreOS; else the one that is here, or a new download
+    public func prepareDockerSystem(name: String, from image: URL? = nil,
+                                    progress: (DockerProgress) -> Void = { _ in }) throws {
         let directory = try resolveVMDir(name)
-        let file = directory.appendingPathComponent("vm.yaml")
-        var cfg = try loadConfig(file)
+        let cfg = try loadConfig(directory.appendingPathComponent("vm.yaml"))
         guard let docker = cfg.docker else { return }
         let setup = try DockerSetup(hostName: Self.guestHostname(cfg.vm.name),
                                     homeFolder: docker.share_home ? Self.hostHome : nil,
@@ -41,30 +42,13 @@ extension VMCtl {
         let system = DockerSystem(vmDirectory: directory)
         if !system.isMade(with: setup) {
             // The app and a docker command may both want it at the same time
-            try Self.oneAtATime(CoreOSImage.folder.appendingPathComponent("lock")) {
+            try CoreOSImage.oneAtATime("system.lock") {
                 guard !system.isMade(with: setup) else { return }
-                let image = try CoreOSImage.current(progress: progress)
-                progress("Setting up the Docker host…")
+                let image = try image ?? CoreOSImage.get(newest: false, progress: progress)
+                progress(.init("Setting up the Docker host…"))
                 try system.make(with: setup, from: image)
             }
         }
-        if docker.alpine != nil {
-            cfg = try loadConfig(file)
-            cfg.docker?.alpine = nil
-            cfg.docker?.branch = nil
-            try saveConfig(cfg, to: file)
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent("guest"))
-            try? FileManager.default.removeItem(at: Self.vmctlHome.appendingPathComponent(".alpine"))
-        }
-    }
-
-    private static func oneAtATime(_ lock: URL, _ work: () throws -> Void) throws {
-        try FileManager.default.createDirectory(at: lock.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let descriptor = open(lock.path, O_CREAT | O_RDWR, 0o600)
-        guard descriptor >= 0 else { throw VMCtlError.configError("cannot open \(lock.path)") }
-        defer { close(descriptor) }         // this unlocks it as well
-        flock(descriptor, LOCK_EX)
-        try work()
     }
 }
 

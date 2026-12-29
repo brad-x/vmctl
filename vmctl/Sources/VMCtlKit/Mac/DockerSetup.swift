@@ -11,9 +11,8 @@ struct DockerSetup {
     var hasRosetta: Bool
 
     static let dataDiskID = "docker-data"
-    /// Where Docker has images on the data disk if it runs containerd itself, as
-    /// it did in the Docker hosts of vmctl 0.4 and older
-    private static let imageFolder = "/var/lib/docker/containerd/daemon"
+    /// For the images, on the data disk like everything else
+    private static let imageFolder = "/var/lib/docker/containerd"
     private static let dataDisk = "/dev/disk/by-id/virtio-" + dataDiskID
 
     func ignition() throws -> Data {

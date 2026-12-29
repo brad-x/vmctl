@@ -86,9 +86,12 @@ final class QEMUVMTests: XCTestCase {
         FileManager.default.createFile(atPath: vm.path("qmp.sock"), contents: nil)
         XCTAssertEqual(vm.state, .running(pid: pid))
 
-        try input.fileHandleForWriting.close()
+        // Nobody answers at the socket, as when QEMU hangs
+        try vm.turnOff(patience: 1)
         python.waitUntilExit()
+        XCTAssertEqual(python.terminationReason, .uncaughtSignal)
         XCTAssertEqual(vm.state, .stopped)
+        try input.fileHandleForWriting.close()
     }
 
     /// A QEMU that is busy with another client isn't one that shuts down.

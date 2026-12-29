@@ -112,7 +112,7 @@ struct VirtualizationStart {
         var failure: Error?
         let done = DispatchSemaphore(value: 0)
         Task { @MainActor in
-            do { try await VMCtl().startDocker(name: vmName) { print($0) } } catch { failure = error }
+            do { try await VMCtl().startDocker(name: vmName, progress: ProgressLine().show) } catch { failure = error }
             done.signal()
         }
         while done.wait(timeout: .now()) == .timedOut {
@@ -453,8 +453,11 @@ struct VirtualizationCreate {
                 throw VMCtlError.configError("--docker can't be combined with --macos, --ipsw, --extra-disk or --cdrom")
             }
             let ctl = VMCtl()
+            if CoreOSImage.needsDownload {
+                print("A Docker host runs Fedora CoreOS, which is downloaded now (\(CoreOSImage.downloadSize)).")
+            }
             try ctl.createDocker(name: name, cpus: cpus, memory: memory, disk: disk,
-                                 networks: nets, shareHome: !options.noHomeShare) { print($0); fflush(stdout) }
+                                 networks: nets, shareHome: !options.noHomeShare, progress: ProgressLine().show)
             let dir = try ctl.resolveVMDir(name)
             print("Docker host '\(name)' created in \(dir.path)")
             let sock = VMCtl.dockerSocket(vmDir: dir).path
@@ -464,6 +467,7 @@ struct VirtualizationCreate {
                 print("Start with: vmctl start \(shellQuoted(name)); then:")
             }
             print("  export DOCKER_HOST=\(shellQuoted("unix://" + sock))   (or: docker context use vmctl)")
+            print("Its system, Fedora CoreOS, updates itself now and then, for the next start.")
             return
         }
         guard !options.noHomeShare else { throw VMCtlError.configError("--no-home-share needs --docker") }
@@ -681,5 +685,25 @@ struct DockerAgentSync: ParsableCommand {
         } else {
             throw VMCtlError.configError("Couldn't install the LaunchAgent (is \(host.name) running?)")
         }
+    }
+}
+
+/// Shows progress in the terminal: a bar that fills, or in a file each step once
+final class ProgressLine {
+    private let isTerminal = isatty(STDOUT_FILENO) == 1
+    private var barIsOpen = false
+
+    func show(_ progress: DockerProgress) {
+        if let fraction = progress.fraction {
+            guard isTerminal else { return }
+            let filled = Int(fraction * 30)
+            let bar = String(repeating: "█", count: filled) + String(repeating: "░", count: 30 - filled)
+            print("\r\(bar) \(progress.text)\u{1b}[K", terminator: "")
+            barIsOpen = true
+        } else {
+            print((barIsOpen ? "\n" : "") + progress.text)
+            barIsOpen = false
+        }
+        fflush(stdout)
     }
 }

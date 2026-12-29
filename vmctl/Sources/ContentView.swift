@@ -15,7 +15,7 @@ class VMManager: ObservableObject {
     @Published var actionInProgress: String?
     @Published var lastError: String?
     /// What a Docker host's start is waiting for, if it needs a new system
-    @Published var dockerProgress: String?
+    @Published var dockerProgress: DockerProgress?
     @Published var displayWindows: [String: NSWindow] = [:]
 
     /// Windows from stopped VMs — kept alive so VZVirtualMachineView and its
@@ -57,8 +57,8 @@ class VMManager: ObservableObject {
             if vms.first(where: { $0.name == name })?.isDocker == true {
                 // Through its LaunchAgent when it has one
                 defer { dockerProgress = nil }
-                try await vmctl.startDocker(name: name) { text in
-                    Task { @MainActor in self.dockerProgress = text }
+                try await vmctl.startDocker(name: name) { progress in
+                    Task { @MainActor in self.dockerProgress = progress }
                 }
             } else {
                 try await vmctl.start(name: name, gui: gui,

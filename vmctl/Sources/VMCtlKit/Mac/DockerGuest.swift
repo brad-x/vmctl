@@ -79,7 +79,7 @@ extension VMCtl {
     public func createDocker(
         name: String, cpus: Int = 4, memory: String = "4G", disk: String = "64G",
         networks: [NetworkConfig]? = nil, folder: String = "", shareHome: Bool = true,
-        progress: (String) -> Void = { _ in }
+        progress: (DockerProgress) -> Void = { _ in }
     ) throws {
         if let existing = dockerHosts().first {
             throw VMCtlError.configError("There's already a Docker host, \(existing); vmctl runs one")
@@ -100,12 +100,15 @@ extension VMCtl {
 
         #if arch(arm64)
         if !Self.rosettaAvailable {
-            progress("Installing Rosetta, for x86-64 images…")
+            progress(.init("Installing Rosetta, for x86-64 images…"))
             if !Self.installRosettaIfNeeded() {
-                progress("Rosetta isn't installed: only arm64 images will run")
+                progress(.init("Rosetta isn't installed: only arm64 images will run"))
             }
         }
         #endif
+
+        // First, so that nothing else is there if it's interrupted
+        let image = try CoreOSImage.get(newest: true, progress: progress)
 
         try FileManager.default.createDirectory(
             at: vmDir.appendingPathComponent("mac_addrs"), withIntermediateDirectories: true)
@@ -130,7 +133,7 @@ extension VMCtl {
             for net in nets {
                 _ = macForInterface(vmID: paths.vmID, ifname: net.name, macDir: paths.macDir)
             }
-            try prepareDockerSystem(name: name, progress: progress)
+            try prepareDockerSystem(name: name, from: image, progress: progress)
         } catch {
             try? FileManager.default.removeItem(at: vmDir)
             throw error

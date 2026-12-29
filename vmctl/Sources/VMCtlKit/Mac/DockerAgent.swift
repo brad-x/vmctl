@@ -180,7 +180,7 @@ extension VMCtl {
     /// in this process. Returns whether it went through the agent.
     /// - progress: for a new system, which may be a big download
     @MainActor @discardableResult
-    public func startDocker(name: String, progress: @escaping (String) -> Void = { _ in }) async throws -> Bool {
+    public func startDocker(name: String, progress: @escaping (DockerProgress) -> Void = { _ in }) async throws -> Bool {
         syncDockerAgent()
         try await Task.detached { try self.prepareDockerSystem(name: name, progress: progress) }.value
         guard dockerAgentActive(name: name) else {
