@@ -25,6 +25,11 @@ Every change: branch + `tea pr create --repo brad/<repo>` (`gh` for homebrew-cus
 - The app target's default actor isolation is `nonisolated`, as in the package. Slow work goes through `inBackground` / `QEMUManager.withVM`.
 - The self-contained app has its own programs in `Contents/Resources/qemu` (`BundledPrograms.swift`). They come before MacPorts' and Homebrew's; `VMCTL_PROGRAMS=<folder>` overrides them and an empty value turns them off; a VM's `QEMU_CUSTOM_BINARY` wins over all. The MacPorts port builds without it and uses other ports; Homebrew has only the cask, which installs the released app.
 - vmctl's own window for QEMU VMs: `QEMUDisplay*.swift` and QEMU's `-display vmctl` (in brad/qemu). `retina=off` in `DISPLAY_TYPE` is vmctl's own option and never reaches QEMU.
+  - `VMWindowToolbar` holds the title-bar buttons of both kinds of VM. A window shows those whose action its `VMWindowControls` has.
+  - Only the app opens these windows: `vmctl start NAME --gui` starts the VM without one. A test that must show a window has to go through the app.
+  - `GuestResizing` decides whether the window follows the guest or the other way round. It must never snap back while a Linux guest is still adapting (user's condition).
+- A QEMU without `-display vmctl` in `-display help` is **external**, wherever it's installed: it opens its own window or is shown over VNC, and is marked EXTERNAL.
+- Secure Boot on Intel Macs uses `edk2-x86_64-secure-nosmm-code.fd`, our own firmware build (`qemu/firmware/build.sh`, needs Docker): Hypervisor.framework has no System Management Mode, and qemu.org's secure firmware stops without it. On a QEMU bump, check whether the edk2 version changed.
 
 ## Rules
 - Code should be readable for someone with 1-3 years of Swift: small well-named types and functions, comments that say why.
@@ -46,6 +51,9 @@ Every change: branch + `tea pr create --repo brad/<repo>` (`gh` for homebrew-cus
 - Real boots: overlay the test disks, never the originals: `qemu-img create -f qcow2 -b $GLTEST/disk-amd64.qcow2 -F qcow2 /tmp/x/VM/root` (x86, BIOS boot, cloud-init user `tester`, provisioned for MAC "52:54:00:12:34:56"). `vmctl list` shows a guest's IP address, `vmctl screenshot NAME --output FILE` its screen. `boot-test.sh` does all of this for one VM.
 - Write multi-step tests as a bash or Python script (zsh doesn't word-split `$VAR`).
 - 68k VMs need a `Quadra800.ROM` in their folder. Work with copies of the user's.
+- Run `boot-test.sh` with `/bin/bash` or directly, not with MacPorts' `bash`: on macOS 27, `arp` finds nothing for a program without a bundle identifier, and the guest seems not to answer.
+- In a script sent to `ssh HOST bash -s`, give inner `ssh` commands `-n`, or they swallow the rest of the script.
+- The first boot of a fresh Windows clone can ignore the power button; vmctl turns it off after two minutes. Test shutting down on the second.
 - Clean up `/tmp/x` and processes afterwards (`pgrep -fl /tmp/x`).
 
 ## Test the app
@@ -77,7 +85,7 @@ The user decides when, and which version. Publishing, and each merge, needs thei
 4. **Tag** that commit `v<version>` (annotated) and push the tag.
 5. **Upload as a draft**, with **all four files**: `tea release create --repo brad/vmctl --tag v<version> --title "vmctl <version>" --note-file <notes> --draft -a <file> …`; add a missing one with `tea release assets create`. The source archive is a licence obligation: never publish the app without it. It's over 400 MB: watch Gitea's memory while it goes up.
 6. **Publish**: `tea api -X PATCH --data '{"draft": false}' /repos/brad/vmctl/releases/<id>`. Download the files again and check them with `SHA256SUMS`.
-7. **Cask**: `version`, and `sha256` of the **pkg**, in a PR. In a disposable macOS VM: `brew style`, `brew audit --cask`, `brew livecheck`, install from the real URL, install over the previous version, uninstall.
+7. **Cask**: `version`, and `sha256` of the **pkg**, in a PR. In a disposable macOS VM (check first that its tap points at GitHub, `git remote -v`; after changing that, `brew trust` again): `brew style`, `brew audit --cask`, `brew livecheck`, install from the real URL, install over the previous version, uninstall.
 8. **Port**: `version`, `git.branch` (`git rev-parse v<version>^{commit}`), no `revision`, in a PR. Test as under "Test ports". A change to the port alone raises `revision`.
 9. **Product page**: `vmctl-product-page` skill, after the packages are merged, as it describes them. Merging doesn't publish it.
 10. Afterwards: remove the trials from `Release/` with the user's OK, and note the release in memory.
