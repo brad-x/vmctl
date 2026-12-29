@@ -4,7 +4,7 @@
 # next to every release.
 qemu             11.2.0     baae6eac4a6dbeffaff194e23f0fe7f72514480071bb2d0f0e9b70c3b4aaded5  https://download.qemu.org/qemu-11.2.0.tar.xz
 # Our changes to it, from https://git.brad-x.com/brad/qemu
-qemu-patch       11.2.0-hvdbt.2  87115927a7ed1608b90d5d4d113322618603ab867cfda182117855f068e5db46  https://git.brad-x.com/brad/qemu/releases/download/v11.2.0-hvdbt.2/qemu-11.2.0-hvdbt.2.patch
+qemu-patch       11.2.0-hvdbt.3  5e580b327990b7605819d2c9a2b7714222736d900c7199c4df94d8b9c1278978  https://git.brad-x.com/brad/qemu/releases/download/v11.2.0-hvdbt.3/qemu-11.2.0-hvdbt.3.patch
 # The x86 engine for Apple silicon, https://git.brad-x.com/brad/HybridHypervisor
 engine           2026.12.28 bebf2a9394eda1f69b8f8c34837713280a10455be4bad6816e56a0eecbe573e0  https://git.brad-x.com/brad/HybridHypervisor/archive/hvdbt-2026.12.28.tar.gz
 # Libraries, and the programs beside QEMU
