@@ -381,7 +381,7 @@ func showVirtualizationStatus(_ name: String, clean: Bool) throws {
     print("Host:    PID \(state.host_pid)")
     print("Started: \(state.started_at)")
 
-    let addresses = VMCtl.ipAddresses(of: state.networks.map(\.mac), vmDirectory: dir)
+    let addresses = VMCtl.ipAddresses(of: state.networks.map { ($0.name, $0.mac) }, vmDirectory: dir)
     for net in state.networks {
         let ip = addresses[net.mac] ?? VMEntry.unknownIP
         let vmnetStatus = pidAlive(net.vmnet_pid) ? "running" : "dead"

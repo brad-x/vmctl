@@ -139,6 +139,14 @@ struct IPv4Subnet {
         }
     }
 
+    /// The subnet that an address is in, with a mask such as 255.255.255.0
+    init(containing address: String, mask: String) throws {
+        guard let number = Self.number(from: address[...]), let maskBits = Self.number(from: mask[...]) else {
+            throw VMCtlError.configError("\(address) and \(mask) aren't an address and a mask")
+        }
+        try self.init("\(Self.text(from: number & maskBits))/\(maskBits.nonzeroBitCount)")
+    }
+
     /// How many addresses computers can have
     var numberOfAddresses: Int { Int(~maskBits) - 1 }
 

@@ -54,7 +54,7 @@ struct List: ParsableCommand {
                     pid = state.host_pid
                     startedAt = state.started_at
                     #if os(macOS)
-                    let found = VMCtl.ipAddresses(of: state.networks.map(\.mac), vmDirectory: dir)
+                    let found = VMCtl.ipAddresses(of: state.networks.map { ($0.name, $0.mac) }, vmDirectory: dir)
                     for net in state.networks { ips[net.name] = found[net.mac] }
                     #endif
                 } else {

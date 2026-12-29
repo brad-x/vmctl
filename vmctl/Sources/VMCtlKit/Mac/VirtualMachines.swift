@@ -419,7 +419,7 @@ extension VMCtl {
 
     /// IP addresses by the networks' names
     private static func ips(of networks: [(name: String, mac: String)], in vmDirectory: URL) -> [String: String] {
-        let found = ipAddresses(of: networks.map(\.mac), vmDirectory: vmDirectory)
+        let found = ipAddresses(of: networks, vmDirectory: vmDirectory)
         return Dictionary(uniqueKeysWithValues: networks.compactMap { net in found[net.mac].map { (net.name, $0) } })
     }
 

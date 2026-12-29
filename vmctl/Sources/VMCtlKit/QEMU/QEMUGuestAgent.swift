@@ -7,8 +7,11 @@ import Foundation
 extension QEMUVM {
     /// The IP addresses of the running VM, by MAC address as in macAddress(of:)
     public func ipAddresses() -> [String: String] {
-        let macs = (config.networks ?? []).filter { $0.mode != "none" }.map(macAddress)
-        return VMCtl.ipAddresses(of: macs, askGuest: ipAddressesFromGuest)
+        let networks = (config.networks ?? []).filter { $0.mode != "none" }.map { network in
+            GuestNetwork(mac: macAddress(of: network),
+                         subnet: network.mode == "shared" ? network.subnet.flatMap { try? IPv4Subnet($0) } : nil)
+        }
+        return VMCtl.ipAddresses(of: networks, askGuest: ipAddressesFromGuest)
     }
 
     private func ipAddressesFromGuest() throws -> [String: String] {
@@ -25,15 +28,25 @@ extension QEMUVM {
     }
 }
 
+/// A guest's place in a network, to find its IP address
+struct GuestNetwork {
+    let mac: String
+    /// Shared networks: the one it's in. The Mac may remember an address that
+    /// the guest had in another network before.
+    let subnet: IPv4Subnet?
+
+    func canHave(_ address: String) -> Bool { subnet?.contains(address) ?? true }
+}
+
 extension VMCtl {
     /// The IP addresses that guests have on networks, by MAC address
     /// - askGuest: for those the Mac doesn't know, on bridged networks above all
-    static func ipAddresses(of macs: [String], askGuest: () throws -> [String: String]) -> [String: String] {
+    static func ipAddresses(of networks: [GuestNetwork], askGuest: () throws -> [String: String]) -> [String: String] {
         var found: [String: String] = [:]
         #if os(macOS)
-        for mac in macs { found[mac] = lookupIP(forMAC: mac) }
+        for network in networks { found[network.mac] = lookupIP(of: network) }
         #endif
-        let missing = macs.filter { found[$0] == nil }
+        let missing = networks.map(\.mac).filter { found[$0] == nil }
         if !missing.isEmpty, let told = try? askGuest() {
             for mac in missing { found[mac] = told[MACAddress.normalized(mac)] }
         }

@@ -51,6 +51,12 @@ public struct NetworkConfig: Codable {
         self.name = name; self.mode = mode; self.start_address = start_address
         self.end_address = end_address; self.subnet_mask = subnet_mask; self.interface = interface
     }
+
+    /// nil for bridged networks
+    var sharedSubnet: IPv4Subnet? {
+        guard mode == "shared", let start_address, let subnet_mask else { return nil }
+        return try? IPv4Subnet(containing: start_address, mask: subnet_mask)
+    }
 }
 
 public struct ExtraDiskConfig: Codable {

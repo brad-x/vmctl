@@ -21,6 +21,17 @@ final class GuestAddressTests: XCTestCase {
                        ["52:54:00:ab:00:01": "10.0.4.7", "52:54:00:ab:00:02": "fd00::6"])
     }
 
+    /// After a change from a bridged to a shared network, the Mac still knows the old address
+    func testAddressesOfOtherNetworksDoNotCount() throws {
+        let shared = GuestNetwork(mac: "", subnet: try IPv4Subnet("10.77.0.0/24"))
+        XCTAssertEqual(["192.168.0.123", "10.77.0.3"].first(where: shared.canHave), "10.77.0.3")
+        XCTAssertTrue(GuestNetwork(mac: "", subnet: nil).canHave("192.168.0.123"))
+        let network = NetworkConfig(name: "eth0", mode: "shared", start_address: "10.0.4.10", end_address: "10.0.4.200",
+                                    subnet_mask: "255.255.255.0")
+        XCTAssertEqual(network.sharedSubnet?.text, "10.0.4.0/24")
+        XCTAssertNil(NetworkConfig(name: "eth0", mode: "bridged", interface: "en0").sharedSubnet)
+    }
+
     #if os(macOS)
     func testLeases() {
         let leases = """
@@ -35,8 +46,8 @@ final class GuestAddressTests: XCTestCase {
             \thw_address=1,2:bd:4f:7c:d8:71
             }
             """
-        XCTAssertEqual(VMCtl.ipAddress(of: "02:bd:4f:7c:d8:71", inLeases: leases), "10.0.4.13")
-        XCTAssertNil(VMCtl.ipAddress(of: "52:54:00:12:34:56", inLeases: leases))
+        XCTAssertEqual(VMCtl.ipAddresses(of: "02:bd:4f:7c:d8:71", inLeases: leases), ["10.0.4.13"])
+        XCTAssertEqual(VMCtl.ipAddresses(of: "52:54:00:12:34:56", inLeases: leases), [])
     }
 
     func testNeighborTable() {
@@ -52,7 +63,7 @@ final class GuestAddressTests: XCTestCase {
         let table = entry(ip: [10, 0, 4, 9], interface: "", mac: [])         // no answer
             + entry(ip: [10, 77, 0, 2], interface: "", mac: [0x52, 0x54, 0, 0x12, 0x34, 0x56])
             + entry(ip: [192, 168, 0, 5], interface: "en0", mac: [2, 0, 0, 0, 0, 1])
-        let expected = ["52:54:00:12:34:56": "10.77.0.2", "02:00:00:00:00:01": "192.168.0.5"]
+        let expected = ["52:54:00:12:34:56": ["10.77.0.2"], "02:00:00:00:00:01": ["192.168.0.5"]]
         XCTAssertEqual(NeighborTable.parse(table), expected)
         // Half an entry at the end, if it changed while it was read
         XCTAssertEqual(NeighborTable.parse(table + table.prefix(50)), expected)
