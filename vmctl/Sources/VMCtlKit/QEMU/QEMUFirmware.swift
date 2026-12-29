@@ -41,12 +41,17 @@ struct QEMUFirmware {
     /// Secure Boot firmware, each with the settings file that holds
     /// Microsoft's keys. The two must be from the same build.
     private var secureNames: [(code: String, settings: String)] {
-        architecture == .arm
-            ? [("edk2-aarch64-secure-code.fd", "edk2-arm-secure-vars.fd"),
-               ("AAVMF_CODE.secboot.fd", "AAVMF_VARS.ms.fd")]
-            : [("edk2-x86_64-secure-code.fd", "edk2-i386-secure-vars.fd"),
-               ("OVMF_CODE_4M.secboot.fd", "OVMF_VARS_4M.ms.fd"),
-               ("OVMF_CODE.secboot.fd", "OVMF_VARS.ms.fd")]
+        if architecture == .arm {
+            return [("edk2-aarch64-secure-code.fd", "edk2-arm-secure-vars.fd"),
+                    ("AAVMF_CODE.secboot.fd", "AAVMF_VARS.ms.fd")]
+        }
+        let usual = [("edk2-x86_64-secure-code.fd", "edk2-i386-secure-vars.fd"),
+                     ("OVMF_CODE_4M.secboot.fd", "OVMF_VARS_4M.ms.fd"),
+                     ("OVMF_CODE.secboot.fd", "OVMF_VARS.ms.fd")]
+        // The one that comes with QEMU hangs without System Management Mode, so
+        // vmctl brings another. The one from qemu-utm works too.
+        let withoutSMM = [("edk2-x86_64-secure-nosmm-code.fd", "edk2-i386-secure-vars.fd")]
+        return host.hasSystemManagementMode ? usual : withoutSMM + usual
     }
 
     func codeFile(secureBoot: Bool) throws -> String {

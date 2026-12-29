@@ -29,6 +29,12 @@ public protocol QEMUHost {
     func bridge(forSubnet subnet: String) -> String?
 }
 
+extension QEMUHost {
+    /// Whether PC guests can have System Management Mode, in which firmware
+    /// guards its settings. Hypervisor.framework on Intel Macs has none.
+    var hasSystemManagementMode: Bool { !(isMac && processor == "x86_64") }
+}
+
 /// The computer vmctl runs on.
 public struct ThisComputer: QEMUHost {
     public init() {}

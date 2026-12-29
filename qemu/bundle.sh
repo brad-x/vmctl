@@ -78,6 +78,8 @@ cp "$from"/{bios-256k,bios-microvm,bios,kvmvapic,linuxboot_dma,multiboot_dma,pvh
    "$from"/vgabios*.bin "$from"/efi-*.rom "$from"/pxe-*.rom "$to/"
 cp "$from"/{openbios-ppc,qemu_vga.ndrv} "$to/"                    # PowerPC Macs
 cp "$from"/edk2-{x86_64-code,x86_64-secure-code,aarch64-code}.fd "$to/"
+# Secure Boot on Intel Macs: see firmware/build.sh
+bunzip2 -c firmware/edk2-x86_64-secure-nosmm-code.fd.bz2 > "$to/edk2-x86_64-secure-nosmm-code.fd"
 cp "$from/edk2-aarch64-vars.fd" "$to/edk2-arm-vars.fd"
 # QEMU 11.2 has no blank settings for the PC firmware, nor any with Secure
 # Boot's keys. This is the one of 11.1.4, which has the same layout.

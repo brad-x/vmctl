@@ -85,8 +85,19 @@ final class QEMUCommandTests: XCTestCase {
         XCTAssertTrue(values("-drive", in: onAppleSilicon).contains { $0.contains("secure-code.fd") })
 
         // Hypervisor.framework on Intel Macs has no System Management Mode
-        let onIntel = try command(settings, on: FakeComputer(processor: "x86_64"))
+        var intelMac = FakeComputer(processor: "x86_64")
+        let onIntel = try command(settings, on: intelMac)
         XCTAssertFalse(values("-M", in: onIntel)[0].contains("smm"))
+        XCTAssertTrue(values("-drive", in: onIntel).contains { $0.contains("secure-code.fd") })
+
+        // ... so the firmware made for that is taken, if it's there
+        let firmware = "/opt/local/share/qemu/edk2-x86_64-secure-nosmm-code.fd"
+        intelMac.files.insert(firmware)
+        let withOurFirmware = try command(settings, on: intelMac)
+        XCTAssertTrue(values("-drive", in: withOurFirmware).contains { $0.contains(firmware) })
+        // Elsewhere it would only protect less
+        let notNeeded = try command(settings, on: FakeComputer(files: intelMac.files))
+        XCTAssertFalse(values("-drive", in: notNeeded).contains { $0.contains(firmware) })
     }
 
     func testMissingFirmware() {

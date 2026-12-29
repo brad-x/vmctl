@@ -66,13 +66,11 @@ extension QEMUCommandBuilder {
         arguments.add("-global", "ICH9-LPC.disable_s3=1")
     }
 
-    /// Secure Boot firmware for PCs stops at its logo without System
-    /// Management Mode. Hypervisor.framework on Intel Macs has no such mode,
-    /// but there the firmware from qemu-utm works without it.
+    /// The usual Secure Boot firmware for PCs needs System Management Mode.
+    /// Where there is none, QEMUFirmware picks one that works without it.
     private var usesSystemManagementMode: Bool {
-        let runsOnHypervisorFramework = host.isMac && host.processor == "x86_64"
-        return architecture == .x86 && config.firmwareType == "efi"
-            && config.secureBoot == true && !runsOnHypervisorFramework
+        architecture == .x86 && config.firmwareType == "efi"
+            && config.secureBoot == true && host.hasSystemManagementMode
     }
 
     // MARK: ARM
