@@ -27,6 +27,7 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
         name = vm.name
         self.qemu = qemu
         view.retina = vm.config.usesRetina
+        view.clipboard.isOn = vm.config.sharedClipboard ?? true
         self.onClose = onClose
         window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable],
                           backing: .buffered, defer: false)
@@ -107,6 +108,12 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
                 self?.view.captureMouse()
             },
             showActualSize: { [weak self] in self?.showActualSize() },
+            clipboard: isOldMac ? nil : .init(isOn: { [weak self] in self?.view.clipboard.isOn ?? false },
+                                              set: { [weak self] isOn in
+                                                  guard let self else { return }
+                                                  self.view.clipboard.isOn = isOn
+                                                  Task { await self.qemu.setClipboard(self.name, isOn) }
+                                              }),
             retina: .init(isOn: { [weak self] in self?.view.retina ?? true },
                           set: { [weak self] isOn in
                               guard let self else { return }
@@ -194,7 +201,12 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
         .fullScreenVM
     }
 
-    func windowDidResignKey(_ notification: Notification) { view.lostFocus() }
+    func windowDidBecomeKey(_ notification: Notification) { view.clipboard.windowIsInFront = true }
+
+    func windowDidResignKey(_ notification: Notification) {
+        view.lostFocus()
+        view.clipboard.windowIsInFront = false
+    }
 
     // MARK: Closing
 

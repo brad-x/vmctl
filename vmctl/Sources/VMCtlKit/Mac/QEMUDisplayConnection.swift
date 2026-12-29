@@ -20,6 +20,10 @@ public struct QEMUPointer: Equatable {
     func display(pointerAt point: CGPoint, visible: Bool)
     /// Whether the guest takes positions (a tablet) or movements (a mouse)
     func display(takesPositions: Bool)
+    /// The guest wants the Mac's text: answer with send(clipboardText:)
+    func displayWantsClipboard()
+    /// Text was copied in the guest
+    func display(copied text: String)
     /// The VM ended, or another window took over
     func displayDisconnected()
 }
@@ -33,11 +37,11 @@ public final class QEMUDisplayConnection: @unchecked Sendable {
     private static let version: UInt32 = 1
 
     private enum Outgoing: UInt32 {
-        case hello = 1, frameDone, key, button, moveTo, moveBy, window, releaseKeys
+        case hello = 1, frameDone, key, button, moveTo, moveBy, window, releaseKeys, clipboard, clipboardText
     }
 
     private enum Incoming: UInt32 {
-        case welcome = 101, surfaces, frame, pointer, pointerAt, mouseMode
+        case welcome = 101, surfaces, frame, pointer, pointerAt, mouseMode, clipboardRequest, guestClipboard
     }
 
     /// In QEMU's order
@@ -131,6 +135,30 @@ public final class QEMUDisplayConnection: @unchecked Sendable {
             .map { UInt32(max($0.rounded(), 0)) })
     }
 
+    // MARK: Clipboard
+
+    /// The most text QEMU takes, in bytes
+    static let maximumClipboard = 1_000_000
+
+    /// Share the clipboard from now on, or not. An older QEMU ignores this.
+    /// - hasText: whether the Mac's has text to offer to the guest
+    public func shareClipboard(_ shared: Bool, hasText: Bool) {
+        send(.clipboard, [shared ? 1 : 0, hasText ? 1 : 0])
+    }
+
+    /// Only after displayWantsClipboard()
+    public func send(clipboardText text: String) {
+        let data = Data(text.utf8)
+        if !data.isEmpty, data.count <= Self.maximumClipboard { send(.clipboardText, [], extra: data) }
+    }
+
+    /// What a guest copied, as a Mac has it: Windows ends lines with two characters.
+    static func text(fromGuest data: Data) -> String {
+        var data = data
+        while data.last == 0 { data.removeLast() }
+        return String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
+    }
+
     // MARK: Messages
 
     private func send(_ type: Outgoing, _ values: [UInt32], extra: Data = Data()) {
@@ -176,7 +204,8 @@ public final class QEMUDisplayConnection: @unchecked Sendable {
 
     /// Returns false if QEMU makes no sense.
     private func handle(_ type: Incoming?, _ body: Data) -> Bool {
-        let least: [Incoming: Int] = [.welcome: 1, .surfaces: 4, .frame: 2, .pointer: 4, .pointerAt: 3, .mouseMode: 1]
+        let least: [Incoming: Int] = [.welcome: 1, .surfaces: 4, .frame: 2, .pointer: 4, .pointerAt: 3, .mouseMode: 1,
+                                      .clipboardRequest: 0, .guestClipboard: 0]
         guard let type else { return true }         // from a newer QEMU
         guard let count = least[type], body.count >= count * 4 else { return false }
         let v = Self.numbers(in: body, count: count)
@@ -199,6 +228,11 @@ public final class QEMUDisplayConnection: @unchecked Sendable {
             tell { $0.display(pointerAt: point, visible: v[2] != 0) }
         case .mouseMode:
             tell { $0.display(takesPositions: v[0] != 0) }
+        case .clipboardRequest:
+            tell { $0.displayWantsClipboard() }
+        case .guestClipboard:
+            let text = Self.text(fromGuest: body)
+            tell { $0.display(copied: text) }
         }
         return true
     }

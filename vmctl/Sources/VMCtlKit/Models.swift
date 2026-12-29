@@ -28,6 +28,8 @@ public struct VMSettings: Codable {
     public var efi_store: String
     /// "macos" for a macOS guest; absent for Linux/EFI guests
     public var os: String?
+    /// Whether the VM's window shares the clipboard with the guest; on if unset
+    public var clipboard: Bool?
 
     public init(name: String, cpus: Int, memory_mb: Int, disk: String, efi_store: String,
                 os: String? = nil) {
@@ -48,6 +50,12 @@ public struct NetworkConfig: Codable {
                 end_address: String? = nil, subnet_mask: String? = nil, interface: String? = nil) {
         self.name = name; self.mode = mode; self.start_address = start_address
         self.end_address = end_address; self.subnet_mask = subnet_mask; self.interface = interface
+    }
+
+    /// nil for bridged networks
+    var sharedSubnet: IPv4Subnet? {
+        guard mode == "shared", let start_address, let subnet_mask else { return nil }
+        return try? IPv4Subnet(containing: start_address, mask: subnet_mask)
     }
 }
 
@@ -117,6 +125,11 @@ public struct VMEntry: Codable, Identifiable {
 
     public var isRunning: Bool { status == "running" }
 
+    /// What to show when a running VM's IP address isn't known
+    public static let unknownIP = "unknown"
+    public static let unknownIPHelp = "The Mac doesn't know this guest's address yet. On a bridged network, "
+        + "install the QEMU guest agent in the guest (qemu-guest-agent on Linux) to see it."
+
     public var sortedInterfaces: [(name: String, mac: String, ip: String?)] {
         interfaces.map { ($0.key, $0.value.mac, $0.value.ip) }.sorted { $0.name < $1.name }
     }
@@ -142,18 +155,18 @@ public struct VMEntry: Codable, Identifiable {
 
 /// The docker: section of a Docker host's vm.yaml.
 public struct DockerSettings: Codable {
-    /// Alpine release of the boot files in use ("3.25.0")
-    public var alpine: String
-    /// Its branch, which the guest's repositories follow ("v3.25")
-    public var branch: String
+    /// The Alpine release that vmctl 0.4 and older used as the system. Hosts
+    /// that still have it get the new system at their next start.
+    var alpine: String?
+    var branch: String?
     /// Mount the user's home folder at the same path in the guest
     public var share_home: Bool
     /// Minutes without docker connections or running containers after
     /// which a VM started on demand shuts down (0: never; unset: 15)
     public var idle_minutes: Int?
 
-    public init(alpine: String, branch: String, share_home: Bool, idle_minutes: Int? = nil) {
-        self.alpine = alpine; self.branch = branch; self.share_home = share_home
+    public init(share_home: Bool, idle_minutes: Int? = nil) {
+        self.share_home = share_home
         self.idle_minutes = idle_minutes
     }
 

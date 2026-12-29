@@ -58,6 +58,10 @@ struct QEMUOptions: ParsableArguments {
           help: "Point like a tablet rather than a mouse, so the pointer isn't captured. For Windows and newer Linux")
     var usbTablet: Bool?
 
+    @Flag(inversion: .prefixedNo,
+          help: "macOS: share the clipboard while the VM's window in the app is in front (default: on)")
+    var clipboard: Bool?
+
     @Option(help: ArgumentHelp(
         "Folder of this computer to share (repeatable), or none",
         discussion: """
@@ -87,13 +91,14 @@ struct QEMUOptions: ParsableArguments {
         settings.usesHybridEngine = hvdbt
         settings.usbVersion = usbVersion
         settings.usbTablet = usbTablet
+        settings.sharedClipboard = clipboard
         settings.shares = share.isEmpty ? nil : try QEMUShare.list(from: share)
         return settings
     }
 
     var isEmpty: Bool {
         let given: [Any?] = [architecture, qemuProgram, cpuModel, cpuTopology, firmware, firmwareFile, firmwareSettings,
-                             secureBoot, tpm, clock, graphics, gpu, display, hvdbt, usbVersion, usbTablet]
+                             secureBoot, tpm, clock, graphics, gpu, display, hvdbt, usbVersion, usbTablet, clipboard]
         return given.allSatisfy { $0 == nil } && share.isEmpty
     }
 }

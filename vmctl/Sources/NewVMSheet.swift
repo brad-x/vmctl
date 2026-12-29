@@ -49,7 +49,7 @@ struct NewVMSheet: View {
                     .disabled(!qemu.available)
                 card(.docker, icon: "shippingbox", title: "Docker Host",
                      detail: existingDocker.map { "You already have one: \($0). vmctl runs a single Docker host." }
-                        ?? "Docker Engine in a small Alpine Linux VM. docker commands on this Mac use it.")
+                        ?? "Docker Engine in a Fedora CoreOS VM that updates itself. docker commands on this Mac use it.")
                     .disabled(existingDocker != nil)
             }
             .padding()

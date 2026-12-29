@@ -121,57 +121,6 @@ extension VMCtl {
         try saveConfig(cfg, to: target.appendingPathComponent("vm.yaml"))
     }
 
-    // MARK: IP Lookup
-
-    public static func lookupIP(forMAC mac: String) -> String? {
-        let norm = normalizeMAC(mac)
-        if let ip = parseDHCPDLeases(targetMAC: norm) { return ip }
-        return parseARPTable(strippedMAC: stripLeadingZerosMAC(mac))
-    }
-
-    public static func normalizeMAC(_ mac: String) -> String {
-        mac.split(separator: ":").map {
-            $0.lowercased().leftPad(toLength: 2, with: "0")
-        }.joined(separator: ":")
-    }
-
-    public static func stripLeadingZerosMAC(_ mac: String) -> String {
-        mac.split(separator: ":").map {
-            let s = $0.lowercased().drop(while: { $0 == "0" })
-            return s.isEmpty ? "0" : String(s)
-        }.joined(separator: ":")
-    }
-
-    private static func parseDHCPDLeases(targetMAC: String) -> String? {
-        guard let text = try? String(contentsOfFile: "/var/db/dhcpd_leases", encoding: .utf8)
-        else { return nil }
-        var ip: String?
-        for line in text.components(separatedBy: .newlines) {
-            let l = line.trimmingCharacters(in: .whitespaces)
-            if l.hasPrefix("ip_address=") {
-                ip = String(l.dropFirst(11))
-            } else if l.hasPrefix("hw_address=") {
-                var hw = String(l.dropFirst(11))
-                if let comma = hw.firstIndex(of: ",") { hw = String(hw[hw.index(after: comma)...]) }
-                if normalizeMAC(hw) == targetMAC, let ip { return ip }
-            } else if l == "}" {
-                ip = nil
-            }
-        }
-        return nil
-    }
-
-    private static func parseARPTable(strippedMAC: String) -> String? {
-        guard let out = try? shellOutput(["/usr/sbin/arp", "-a"]) else { return nil }
-        for line in out.components(separatedBy: .newlines) {
-            let parts = line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
-            if parts.count >= 4, parts[3].lowercased() == strippedMAC {
-                return parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "()"))
-            }
-        }
-        return nil
-    }
-
     // MARK: Environment
 
     public static func extendedEnv() -> [String: String] {
@@ -350,8 +299,9 @@ extension VMCtl {
 
     // MARK: - VZ Configuration Builder
 
+    @MainActor
     private func buildVZConfiguration(
-        vmCfg: VMSettings, diskURL: URL, efiURL: URL,
+        vmCfg: VMSettings, guestAgent: GuestAgentPort, clipboard: ClipboardPort, diskURL: URL, efiURL: URL,
         networkAttachments: [(fileHandle: FileHandle, mac: String)],
         sharedFolders: [SharedFolderConfig],
         extraDisks: [ExtraDiskConfig], vmDir: URL,
@@ -415,6 +365,12 @@ extension VMCtl {
         // Vsock
         config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
 
+        // Programs in the guest that work with the Mac
+        let console = VZVirtioConsoleDeviceConfiguration()
+        console.ports[0] = guestAgent.configuration
+        console.ports[1] = clipboard.configuration
+        config.consoleDevices = [console]
+
         // Audio
         let audioIn = VZVirtioSoundDeviceConfiguration()
         let inputStream = VZVirtioSoundDeviceInputStreamConfiguration()
@@ -462,6 +418,12 @@ extension VMCtl {
 
     // MARK: - Commands
 
+    /// IP addresses by the networks' names
+    private static func ips(of networks: [(name: String, mac: String)], in vmDirectory: URL) -> [String: String] {
+        let found = ipAddresses(of: networks, vmDirectory: vmDirectory)
+        return Dictionary(uniqueKeysWithValues: networks.compactMap { net in found[net.mac].map { (net.name, $0) } })
+    }
+
     // MARK: list
 
     @MainActor
@@ -508,9 +470,7 @@ extension VMCtl {
                 status = "running"
                 pid = Int(ProcessInfo.processInfo.processIdentifier)
                 startedAt = running.startedAt
-                for net in running.networks {
-                    if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
-                }
+                ips = Self.ips(of: running.networks.map { ($0.name, $0.mac) }, in: dir)
             } else if let state = loadState(paths.state) {
                 // State file exists but no in-memory VM — check if the
                 // host process (e.g. a CLI-launched daemon) is still alive.
@@ -518,9 +478,7 @@ extension VMCtl {
                     status = "running"
                     pid = state.host_pid
                     startedAt = state.started_at
-                    for net in state.networks {
-                        if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
-                    }
+                    ips = Self.ips(of: state.networks.map { ($0.name, $0.mac) }, in: dir)
                 } else {
                     // Process is dead — clean up stale state
                     clearState(paths.state)
@@ -556,12 +514,8 @@ extension VMCtl {
             return (nil, nil)
         }
 
-        var ips: [String: String] = [:]
-        var macs: [String: String] = [:]
-        for net in running.networks {
-            macs[net.name] = net.mac
-            if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
-        }
+        let ips = Self.ips(of: running.networks.map { ($0.name, $0.mac) }, in: dir)
+        let macs = Dictionary(uniqueKeysWithValues: running.networks.map { ($0.name, $0.mac) })
         let ifaces = Dictionary(uniqueKeysWithValues: macs.map { k, v in
             (k, VMEntry.InterfaceInfo(mac: v, ip: ips[k]))
         })
@@ -606,6 +560,11 @@ extension VMCtl {
         clearState(paths.state)
         Self.runningVMs.removeValue(forKey: name)
 
+        // Usually done already: a docker command that starts it can find it undone
+        try await Task.detached {
+            try self.prepareDockerSystem(name: name) { print("[vmctl] \($0)"); fflush(stdout) }
+        }.value
+
         let cfg = try loadConfig(paths.config)
         let vmCfg = cfg.vm
 
@@ -641,7 +600,7 @@ extension VMCtl {
         var handedOver = false
         defer {
             if !handedOver {
-                for helper in helpers where helper.isRunning { helper.terminate() }
+                helpers.forEach { $0.end() }
                 try? FileManager.default.removeItem(atPath: tmpDir)
             }
         }
@@ -688,6 +647,8 @@ extension VMCtl {
 
         // Build Virtualization.framework configuration
         let vzConfig: VZVirtualMachineConfiguration
+        var guestAgent: GuestAgentPort?
+        let clipboard = ClipboardPort()
         var discs = DiscSet()
         if !vmCfg.isDocker {
             discs = try DiscSet(cfg, iso: iso, log: log)
@@ -703,7 +664,7 @@ extension VMCtl {
                 vmCfg: vmCfg, docker: docker, vmDir: dir, diskURL: diskURL,
                 networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
                 sharedFolders: cfg.shared_folders ?? [],
-                workDir: URL(fileURLWithPath: tmpDir), logFH: logFH)
+                logFH: logFH)
         } else if vmCfg.isMacOS {
             #if arch(arm64)
             vzConfig = try buildMacConfiguration(
@@ -716,8 +677,10 @@ extension VMCtl {
             throw VMCtlError.configError("macOS guests need a Mac with Apple silicon")
             #endif
         } else {
+            let agent = GuestAgentPort()
+            guestAgent = agent
             vzConfig = try buildVZConfiguration(
-                vmCfg: vmCfg, diskURL: diskURL, efiURL: efiURL,
+                vmCfg: vmCfg, guestAgent: agent, clipboard: clipboard, diskURL: diskURL, efiURL: efiURL,
                 networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
                 sharedFolders: cfg.shared_folders ?? [],
                 extraDisks: cfg.extra_disks ?? [], vmDir: dir,
@@ -746,6 +709,21 @@ extension VMCtl {
         handedOver = true
         Self.runningVMs[vmCfg.name] = running
         running.adoptDiscs(discs)
+        if let guestAgent {
+            running.clipboard = clipboard
+            let observer = ConsolePortObserver { [weak guestAgent, weak clipboard] name, isOpen in
+                guestAgent?.changed(name, isOpen: isOpen)
+                MainActor.assumeIsolated { clipboard?.changed(name, isOpen: isOpen) }
+            }
+            (machine.consoleDevices.first as? VZVirtioConsoleDevice)?.delegate = observer
+            running.consolePortObserver = observer
+            do {
+                try guestAgent.listen(in: dir)
+                running.guestAgent = guestAgent
+            } catch {
+                log("Guest agent: \(error.localizedDescription)")
+            }
+        }
 
         // A Docker host's socket exists before `vmctl start` returns, so
         // docker commands run right after it wait for dockerd
@@ -759,7 +737,12 @@ extension VMCtl {
             } catch {
                 log("Docker socket: \(error.localizedDescription)")
             }
-            running.shutdownVsockPort = Self.shutdownVsockPort
+            if let setup = try? Data(contentsOf: DockerSystem(vmDirectory: dir).setupFile),
+               let device = machine.socketDevices.first as? VZVirtioSocketDevice {
+                let server = IgnitionServer(setup: setup)
+                server.listen(on: device)
+                running.ignitionServer = server
+            }
         }
 
         // Write state file (for display info and stale-state detection on relaunch)
@@ -890,14 +873,5 @@ extension VMCtl {
         for net in nets {
             _ = macForInterface(vmID: paths.vmID, ifname: net.name, macDir: paths.macDir)
         }
-    }
-}
-
-// MARK: - String Helpers
-
-extension StringProtocol {
-    func leftPad(toLength len: Int, with char: Character) -> String {
-        let s = String(self)
-        return s.count >= len ? s : String(repeating: char, count: len - s.count) + s
     }
 }

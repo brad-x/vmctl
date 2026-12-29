@@ -21,13 +21,11 @@ final class QMPClient {
         }
     }
 
-    private let connection: FileHandle
-    /// Received, but not read as a line yet
-    private var received = Data()
+    private let connection: LineConnection
 
     init(socket path: String, timeout: Int = 15) throws {
-        connection = try Self.connectWhenFree(to: path, timeout: timeout)
-        _ = try readLine()                  // QEMU says hello when it's our turn
+        connection = LineConnection(try Self.connectWhenFree(to: path, timeout: timeout))
+        _ = try connection.receive()        // QEMU says hello when it's our turn
         try run("qmp_capabilities")         // it wants this before any other command
     }
 
@@ -36,37 +34,15 @@ final class QMPClient {
     func run(_ command: String, _ arguments: [String: Any] = [:]) throws -> Any {
         var message: [String: Any] = ["execute": command]
         if !arguments.isEmpty { message["arguments"] = arguments }
-        do {
-            try connection.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data("\n".utf8))
-        } catch {
-            throw Failure.shuttingDown
-        }
+        try connection.send(message)
 
         while true {
-            let reply = try JSONSerialization.jsonObject(with: readLine()) as? [String: Any] ?? [:]
+            let reply = try connection.receive()
             if let error = reply["error"] as? [String: Any] {
                 throw Failure.refused(error["desc"] as? String ?? "QEMU refused \(command)")
             }
             if let result = reply["return"] { return result }
             // Anything else is news from QEMU, not our reply
-        }
-    }
-
-    private func readLine() throws -> Data {
-        while true {
-            if let end = received.firstIndex(of: UInt8(ascii: "\n")) {
-                let line = received[..<end]
-                received = Data(received[(end + 1)...])
-                return Data(line)
-            }
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            let count = read(connection.fileDescriptor, &buffer, buffer.count)
-            if count == 0 { throw Failure.shuttingDown }
-            if count < 0 {
-                // The timeout set in connect() counts as "try again"
-                throw errno == EAGAIN || errno == EWOULDBLOCK ? Failure.noAnswer : Failure.shuttingDown
-            }
-            received.append(contentsOf: buffer[..<count])
         }
     }
 
@@ -80,5 +56,48 @@ final class QMPClient {
             Thread.sleep(forTimeInterval: 0.02)
         }
         throw Failure.shuttingDown
+    }
+}
+
+/// Sends and receives JSON, one line for each message
+final class LineConnection {
+    private let handle: FileHandle, output: FileHandle
+    /// Received, but not read as a line yet
+    private var received = Data()
+
+    /// - writingTo: if that is another file
+    init(_ handle: FileHandle, writingTo output: FileHandle? = nil) {
+        self.handle = handle
+        self.output = output ?? handle
+    }
+
+    func send(_ message: [String: Any]) throws {
+        do {
+            try output.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data("\n".utf8))
+        } catch {
+            throw QMPClient.Failure.shuttingDown
+        }
+    }
+
+    func receive() throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: readLine()) as? [String: Any] ?? [:]
+    }
+
+    private func readLine() throws -> Data {
+        while true {
+            if let end = received.firstIndex(of: UInt8(ascii: "\n")) {
+                let line = received[..<end]
+                received = Data(received[(end + 1)...])
+                return Data(line)
+            }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            let count = read(handle.fileDescriptor, &buffer, buffer.count)
+            if count == 0 { throw QMPClient.Failure.shuttingDown }
+            if count < 0 {
+                // The timeout set in connect() counts as "try again"
+                throw errno == EAGAIN || errno == EWOULDBLOCK ? QMPClient.Failure.noAnswer : QMPClient.Failure.shuttingDown
+            }
+            received.append(contentsOf: buffer[..<count])
+        }
     }
 }

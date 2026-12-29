@@ -20,7 +20,8 @@ final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
     var guestFollows: Bool { resizing.guestFollows }
     /// See GuestResizing
     var timeUntilGuestSettled: TimeInterval { resizing.timeUntilSettled() }
-    private var connection: QEMUDisplayConnection?
+    private var connection: QEMUDisplayConnection? { didSet { clipboard.connection = connection } }
+    let clipboard = SharedClipboard(isOn: true)
 
     private let picture = CALayer()
     private let pointerLayer = CALayer()
@@ -170,6 +171,9 @@ final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
         pointerVisible = visible
         if changed || !takesPositions { updatePointer() }
     }
+
+    func displayWantsClipboard() { clipboard.guestWantsText() }
+    func display(copied text: String) { clipboard.guestCopied(text) }
 
     func display(takesPositions: Bool) {
         self.takesPositions = takesPositions

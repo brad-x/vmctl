@@ -39,12 +39,16 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     /// What was connected to the network devices whose cable is out
     private var unplugged: [Int: VZNetworkDeviceAttachment] = [:]
 
+    var guestAgent: GuestAgentPort?
+    var consolePortObserver: ConsolePortObserver?
+    /// nil for guests that can't share it: macOS and Docker hosts
+    public internal(set) var clipboard: ClipboardPort?
+
     /// A Docker host's docker.sock relay
     public var dockerRelay: DockerRelay?
 
-    /// A guest that powers off when this vsock port is connected to; tried
-    /// before ACPI
-    public var shutdownVsockPort: UInt32?
+    /// Gives a Docker host its setup
+    var ignitionServer: IgnitionServer?
 
     /// The Docker host's idle shutdown check
     var idleTimer: DispatchSourceTimer?
@@ -243,12 +247,6 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
             return
         }
 
-        if let port = shutdownVsockPort,
-           let dev = machine.socketDevices.first as? VZVirtioSocketDevice {
-            log("Requesting shutdown over vsock port \(port) for VM '\(name)'")
-            if let conn = try? await dev.connect(toPort: port) { conn.close() }
-        }
-
         // Request graceful ACPI shutdown
         log("Requesting ACPI shutdown for VM '\(name)' (timeout: \(Int(acpiTimeout))s)")
         try? machine.requestStop()
@@ -276,6 +274,8 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
 
         // Tear down the control socket listener
         stopControlListener()
+        guestAgent?.stop()
+        MainActor.assumeIsolated { clipboard?.stop() }
         dockerRelay?.stop()
         dockerRelay = nil
         idleTimer?.cancel()
@@ -283,7 +283,7 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
 
         log("Cleaning up VM '\(name)'")
         for net in networks {
-            if net.helperProcess.isRunning { net.helperProcess.terminate() }
+            net.helperProcess.end()
             try? FileManager.default.removeItem(atPath: net.clientSocketPath)
             log("Terminated vmnet-helper for \(net.name)")
         }

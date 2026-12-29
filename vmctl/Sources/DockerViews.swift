@@ -242,11 +242,9 @@ struct DockerSettingsSection: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                if let settings {
-                    GridRow {
-                        lbl("Alpine")
-                        Text("\(settings.alpine) (\(settings.branch))")
-                    }
+                GridRow {
+                    lbl("System")
+                    Text(manager.dockerProgress ?? "Fedora CoreOS. It updates itself, for the next start.")
                 }
                 if vm.isRunning {
                     GridRow {

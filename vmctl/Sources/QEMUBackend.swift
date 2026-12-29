@@ -11,6 +11,8 @@ struct QEMUVMEntry: Identifiable, Equatable {
     let state: QEMUVM.State
     /// The numbers of the network interfaces whose cable is out
     let disconnectedNetworks: [Int]
+    /// The IP addresses of the running guest that are known, by MAC address
+    let addresses: [String: String]
     /// The QEMU that runs it, or will; nil if there is none
     let program: QEMUProgram?
 
@@ -18,6 +20,7 @@ struct QEMUVMEntry: Identifiable, Equatable {
         self.vm = vm
         state = vm.state
         disconnectedNetworks = vm.disconnectedNetworks
+        addresses = vm.isRunning ? vm.ipAddresses() : [:]
         program = vm.program
     }
 
@@ -218,6 +221,15 @@ class QEMUManager: ObservableObject {
             try vm.change(settings, evenIfRunning: true) { _ in }
         }
         if worked { windows[name]?.setRetina(isOn) }
+    }
+
+    /// The VM's window does it already: this is for the next time.
+    func setClipboard(_ name: String, _ isOn: Bool) async {
+        await perform(name) { vm in
+            var settings = QEMUSettings()
+            settings.sharedClipboard = isOn
+            try vm.change(settings, evenIfRunning: true) { _ in }
+        }
     }
 
     private func openWindow(_ vm: QEMUVMEntry, socket: String) {

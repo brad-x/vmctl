@@ -112,7 +112,7 @@ struct VirtualizationStart {
         var failure: Error?
         let done = DispatchSemaphore(value: 0)
         Task { @MainActor in
-            do { try await VMCtl().startDocker(name: vmName) } catch { failure = error }
+            do { try await VMCtl().startDocker(name: vmName) { print($0) } } catch { failure = error }
             done.signal()
         }
         while done.wait(timeout: .now()) == .timedOut {
@@ -172,8 +172,7 @@ struct VirtualizationStart {
                pidAlive(state.host_pid) {
                 print("\(name) started (PID \(state.host_pid))")
                 for net in state.networks {
-                    let ip = VMCtl.lookupIP(forMAC: net.mac)
-                    print("  \(net.name): mac=\(net.mac)\(ip.map { " ip=\($0)" } ?? "")")
+                    print("  \(net.name): mac=\(net.mac)")
                 }
                 if let cfg = try? ctl.loadConfig(paths.config), cfg.vm.isDocker {
                     let sock = VMCtl.dockerSocket(vmDir: dir).path
@@ -382,8 +381,9 @@ func showVirtualizationStatus(_ name: String, clean: Bool) throws {
     print("Host:    PID \(state.host_pid)")
     print("Started: \(state.started_at)")
 
+    let addresses = VMCtl.ipAddresses(of: state.networks.map { ($0.name, $0.mac) }, vmDirectory: dir)
     for net in state.networks {
-        let ip = VMCtl.lookupIP(forMAC: net.mac) ?? "unknown"
+        let ip = addresses[net.mac] ?? VMEntry.unknownIP
         let vmnetStatus = pidAlive(net.vmnet_pid) ? "running" : "dead"
         print("  \(net.name):")
         print("    MAC:    \(net.mac)")
@@ -406,7 +406,7 @@ struct VirtualizationCreateOptions: ParsableArguments {
     @Option(help: "Restore image (.ipsw) for --macos (default: the newest one this Mac supports, downloaded to ~/.vmctl/.ipsw)")
     var ipsw: String?
 
-    @Flag(help: "Create a Docker host: Alpine Linux running dockerd, reached through <vm dir>/docker.sock (--disk is its data disk)")
+    @Flag(help: "Create a Docker host: Fedora CoreOS running dockerd, reached through <vm dir>/docker.sock (--disk is its data disk)")
     var docker = false
 
     @Flag(help: "With --docker: don't share your home folder into the guest (it's mounted at the same path by default)")
@@ -617,6 +617,11 @@ struct DockerServe: ParsableCommand {
         let listenFD = fds[0]
         free(fds)
         signal(SIGHUP, SIG_IGN)
+        // From macOS 27 on, launchd also runs us when it has just loaded the
+        // agent, with nobody there. It runs us again for the first connection.
+        var connection = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
+        guard poll(&connection, 1, 5000) > 0 else { return }
+
         let vmName = name
         print("[vmctl] docker serve \(vmName) (PID \(getpid()))")
         fflush(stdout)

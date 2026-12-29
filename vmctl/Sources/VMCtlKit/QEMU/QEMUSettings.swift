@@ -25,6 +25,7 @@ public struct QEMUSettings {
     public var displayType: String?
     public var usbVersion: String?
     public var usbTablet: Bool?
+    public var sharedClipboard: Bool?
 
     // Each of these replaces the whole list
     public var disks: [QEMUDisk]?
@@ -202,6 +203,7 @@ extension QEMUSettings {
             (.tpm, tpm),
             (.usesHybridEngine, usesHybridEngine),
             (.usbTablet, usbTablet),
+            (.sharedClipboard, sharedClipboard),
         ]
         for case (let setting, let flag?) in flags {
             file.set(setting, to: .flag(flag))

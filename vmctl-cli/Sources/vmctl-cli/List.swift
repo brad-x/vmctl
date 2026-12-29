@@ -54,11 +54,8 @@ struct List: ParsableCommand {
                     pid = state.host_pid
                     startedAt = state.started_at
                     #if os(macOS)
-                    for net in state.networks {
-                        if let ip = VMCtl.lookupIP(forMAC: net.mac) {
-                            ips[net.name] = ip
-                        }
-                    }
+                    let found = VMCtl.ipAddresses(of: state.networks.map { ($0.name, $0.mac) }, vmDirectory: dir)
+                    for net in state.networks { ips[net.name] = found[net.mac] }
                     #endif
                 } else {
                     ctl.clearState(paths.state)
@@ -99,6 +96,7 @@ struct List: ParsableCommand {
 
         for vm in results {
             let ifaces = vm.sortedInterfaces
+            let unknown = vm.isRunning ? VMEntry.unknownIP : ""
             if ifaces.isEmpty {
                 print(row(
                     (path(vm), nameWidth), (vm.kind, 6), (vm.status, 10),
@@ -114,12 +112,12 @@ struct List: ParsableCommand {
                             (vm.cpus.map(String.init) ?? "", 6),
                             (vm.memory_mb.map(String.init) ?? "", 8),
                             (iface.name, 10), (iface.mac, 20),
-                            (iface.ip ?? "", 0)))
+                            (iface.ip ?? unknown, 0)))
                     } else {
                         print(row(
                             ("", nameWidth), ("", 6), ("", 10), ("", 8), ("", 6), ("", 8),
                             (iface.name, 10), (iface.mac, 20),
-                            (iface.ip ?? "", 0)))
+                            (iface.ip ?? unknown, 0)))
                     }
                 }
             }
@@ -135,13 +133,10 @@ struct List: ParsableCommand {
         case .shuttingDown(let number): (status, pid) = ("stopping", number)
         }
         var interfaces: [String: VMEntry.InterfaceInfo] = [:]
+        let addresses = vm.isRunning ? vm.ipAddresses() : [:]
         for (number, network) in (vm.config.networks ?? []).enumerated() where network.mode != "none" {
             let mac = vm.macAddress(of: network)
-            var ip: String?
-            #if os(macOS)
-            if pid != nil { ip = VMCtl.lookupIP(forMAC: mac) }
-            #endif
-            interfaces["net\(number)"] = VMEntry.InterfaceInfo(mac: mac, ip: ip)
+            interfaces["net\(number)"] = VMEntry.InterfaceInfo(mac: mac, ip: addresses[mac])
         }
         return VMEntry(
             name: vm.directory.lastPathComponent, dir: vm.directory.path, status: status, pid: pid,

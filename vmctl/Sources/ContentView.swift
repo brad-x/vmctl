@@ -14,6 +14,8 @@ class VMManager: ObservableObject {
     @Published var isLoading = false
     @Published var actionInProgress: String?
     @Published var lastError: String?
+    /// What a Docker host's start is waiting for, if it needs a new system
+    @Published var dockerProgress: String?
     @Published var displayWindows: [String: NSWindow] = [:]
 
     /// Windows from stopped VMs — kept alive so VZVirtualMachineView and its
@@ -22,6 +24,7 @@ class VMManager: ObservableObject {
 
     /// Window delegates — must be retained for the lifetime of the window.
     private var windowDelegates: [String: VMWindowDelegate] = [:]
+    fileprivate var clipboards: [String: SharedClipboard] = [:]
     private var toolbars: [String: VMWindowToolbar] = [:]
 
     /// The size of the screen that a VM was started with, if one was given
@@ -53,7 +56,10 @@ class VMManager: ObservableObject {
         do {
             if vms.first(where: { $0.name == name })?.isDocker == true {
                 // Through its LaunchAgent when it has one
-                try await vmctl.startDocker(name: name)
+                defer { dockerProgress = nil }
+                try await vmctl.startDocker(name: name) { text in
+                    Task { @MainActor in self.dockerProgress = text }
+                }
             } else {
                 try await vmctl.start(name: name, gui: gui,
                                       displayWidth: displayWidth, displayHeight: displayHeight)
@@ -154,15 +160,33 @@ class VMManager: ObservableObject {
         window.title = name
         window.contentView = vmView
         window.collectionBehavior = .fullScreenPrimary
+        if let port = running.clipboard { shareClipboard(of: name, port) }
         toolbars[name] = VMWindowToolbar(kind: "vz", controls: controls(name, running, vmView), window: window)
         window.center()
-        window.makeKeyAndOrderFront(nil)
 
         let delegate = VMWindowDelegate(vmName: name, manager: self)
         window.delegate = delegate
         windowDelegates[name] = delegate
 
         displayWindows[name] = window
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func setClipboard(_ name: String, _ isOn: Bool) {
+        clipboards[name]?.isOn = isOn
+        do {
+            try vmctl.setClipboard(name: name, isOn)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    private func shareClipboard(of name: String, _ port: ClipboardPort) {
+        let clipboard = SharedClipboard(isOn: vmctl.sharesClipboard(name: name))
+        port.onGuestWantsText = { [weak clipboard] in clipboard?.guestWantsText() }
+        port.onGuestCopied = { [weak clipboard] in clipboard?.guestCopied($0) }
+        clipboard.connection = port
+        clipboards[name] = clipboard
     }
 
     func displaySize(of name: String) -> CGSize? { displaySizes[name] }
@@ -187,6 +211,7 @@ class VMManager: ObservableObject {
         guard let window = displayWindows.removeValue(forKey: name) else { return }
         windowDelegates.removeValue(forKey: name)
         toolbars.removeValue(forKey: name)
+        clipboards.removeValue(forKey: name)?.windowIsInFront = false
         if window.styleMask.contains(.fullScreen) {
             window.toggleFullScreen(nil)
             // Give the fullscreen animation time to complete before hiding
@@ -215,6 +240,13 @@ class VMWindowDelegate: NSObject, NSWindowDelegate {
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions
                 proposedOptions: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
         .fullScreenVM
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { shareClipboard(windowIsInFront: true) }
+    func windowDidResignKey(_ notification: Notification) { shareClipboard(windowIsInFront: false) }
+
+    private func shareClipboard(windowIsInFront: Bool) {
+        MainActor.assumeIsolated { manager?.clipboards[vmName]?.windowIsInFront = windowIsInFront }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -740,10 +772,7 @@ struct DetailView: View {
                             Text(iface.mac)
                                 .font(.system(size: 12, design: .monospaced))
                                 .textSelection(.enabled)
-                            Text(iface.ip ?? "—")
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundColor(iface.ip != nil ? .primary : .secondary)
-                                .textSelection(.enabled)
+                            IPAddressText(address: iface.ip)
                         }
                     }
                 }
@@ -1443,5 +1472,23 @@ struct DetailColumns<Left: View, Right: View>: View {
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+
+/// The IP address of a running guest, or why there is none to show
+struct IPAddressText: View {
+    let address: String?
+
+    var body: some View {
+        if let address {
+            Text(address)
+                .font(.system(size: 12, design: .monospaced))
+                .textSelection(.enabled)
+        } else {
+            Label("IP unknown", systemImage: "questionmark.circle")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+                .help(VMEntry.unknownIPHelp)
+        }
     }
 }

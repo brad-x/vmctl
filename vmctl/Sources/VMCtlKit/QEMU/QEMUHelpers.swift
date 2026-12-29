@@ -25,12 +25,24 @@ struct QEMUHelper {
         let deadline = Date().addingTimeInterval(5)
         while !FileManager.default.fileExists(atPath: socket) {
             if !process.isRunning || Date() >= deadline {
-                process.terminate()
+                process.end()
                 throw VMCtlError.configError("\(name) did not start: see \(log)")
             }
             Thread.sleep(forTimeInterval: 0.05)
         }
         return process
+    }
+}
+
+extension Process {
+    /// Ask the program to end, and make it if it doesn't within a second: a
+    /// vmnet-helper that waits for macOS ignores the first.
+    func end() {
+        guard isRunning else { return }
+        terminate()
+        let deadline = Date().addingTimeInterval(1)
+        while isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        if isRunning { kill(processIdentifier, SIGKILL) }
     }
 }
 

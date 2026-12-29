@@ -50,6 +50,8 @@ public struct QEMUConfig: Decodable, Equatable {
     public var vncPassword: String?
     public var usbVersion: String?
     public var usbTablet: Bool?
+    /// Whether vmctl's window shares the clipboard with the guest; on if unset
+    public var sharedClipboard: Bool?
 
     enum CodingKeys: String, CodingKey {
         case uuid = "UUID"
@@ -79,6 +81,7 @@ public struct QEMUConfig: Decodable, Equatable {
         case vncPassword = "VNC_PASSWORD"
         case usbVersion = "USB_VERSION"
         case usbTablet = "USB_TABLET"
+        case sharedClipboard = "SHARED_CLIPBOARD"
     }
 }
 

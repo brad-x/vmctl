@@ -135,7 +135,9 @@ extension VMCtl {
         ]
         guard let data = try? PropertyListSerialization.data(
             fromPropertyList: plist, format: .xml, options: 0) else { return false }
-        if !reload, let current = try? Data(contentsOf: plistURL), current == data { return true }
+        // The socket is gone if the host was deleted and made again
+        if !reload, let current = try? Data(contentsOf: plistURL), current == data,
+           fm.fileExists(atPath: sock) { return true }
 
         _ = Self.launchctl(["bootout", "\(Self.guiDomain)/\(label)"])
         do {
@@ -152,8 +154,10 @@ extension VMCtl {
     }
 
     /// Points a docker context named "vmctl" at the socket (made if missing;
-    /// never made the current context).
+    /// never made the current context). Only for ~/.vmctl: a test elsewhere
+    /// would take docker away from the real Docker host.
     static func updateDockerContext(socket: String) {
+        guard (ProcessInfo.processInfo.environment["VMCTL_HOME"] ?? "").isEmpty else { return }
         let candidates = ["/opt/local/bin/docker", "/opt/homebrew/bin/docker", "/usr/local/bin/docker"]
         guard let docker = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
         else { return }
@@ -174,9 +178,11 @@ extension VMCtl {
     /// Starts the Docker host through its LaunchAgent (in the agent's
     /// process) and waits until its process runs; without an agent it runs
     /// in this process. Returns whether it went through the agent.
+    /// - progress: for a new system, which may be a big download
     @MainActor @discardableResult
-    public func startDocker(name: String) async throws -> Bool {
+    public func startDocker(name: String, progress: @escaping (String) -> Void = { _ in }) async throws -> Bool {
         syncDockerAgent()
+        try await Task.detached { try self.prepareDockerSystem(name: name, progress: progress) }.value
         guard dockerAgentActive(name: name) else {
             try await start(name: name)
             return false
@@ -191,6 +197,9 @@ extension VMCtl {
         guard Self.launchctl(["kickstart", job]) == 0 else {
             throw VMCtlError.startFailed(name, "launchctl kickstart \(Self.dockerAgentLabel) failed")
         }
+        // It starts the VM for a connection, even one that doesn't ask anything
+        let connection = try UnixSocket.connect(to: Self.dockerSocket(vmDir: dir).path)
+        defer { try? connection?.close() }
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
             if isRunning(dir: dir) { return true }

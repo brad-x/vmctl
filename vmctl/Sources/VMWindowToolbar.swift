@@ -12,7 +12,7 @@ struct VMWindowControls {
         let isConnected: Bool
     }
 
-    struct Retina {
+    struct Switch {
         let isOn: () -> Bool
         let set: (Bool) -> Void
     }
@@ -38,7 +38,8 @@ struct VMWindowControls {
     /// Give the mouse to the guest
     var captureMouse: (() -> Void)?
     var showActualSize: (() -> Void)?
-    var retina: Retina?
+    var clipboard: Switch?
+    var retina: Switch?
 }
 
 /// The buttons in the title bar of a VM's window
@@ -232,6 +233,13 @@ final class VMWindowToolbar: NSObject, NSToolbarDelegate, NSMenuDelegate {
             let item = ActionMenuItem("Retina") { retina.set(!isOn) }
             item.state = isOn ? .on : .off
             item.toolTip = "One pixel of the guest for each of the screen's"
+            menu.addItem(item)
+        }
+        if let clipboard = controls.clipboard {
+            let isOn = clipboard.isOn()
+            let item = ActionMenuItem("Shared Clipboard") { clipboard.set(!isOn) }
+            item.state = isOn ? .on : .off
+            item.toolTip = "While this window is in front. The guest needs SPICE's agent, spice-vdagent on Linux"
             menu.addItem(item)
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
