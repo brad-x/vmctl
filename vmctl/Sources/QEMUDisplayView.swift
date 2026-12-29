@@ -15,6 +15,11 @@ final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
     var onMouseModeChanged: ((_ takesPositions: Bool) -> Void)?
 
     private(set) var guestSize = CGSize.zero
+    private var resizing = GuestResizing()
+    /// Whether the guest adapts to the window's size
+    var guestFollows: Bool { resizing.guestFollows }
+    /// See GuestResizing
+    var timeUntilGuestSettled: TimeInterval { resizing.timeUntilSettled() }
     private var connection: QEMUDisplayConnection?
 
     private let picture = CALayer()
@@ -80,6 +85,7 @@ final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
             picture.contents = surface
             if size != guestSize {
                 guestSize = size
+                resizing.guestChanged(to: size)
                 onGuestResized?(size)
                 layoutPicture()
             }
@@ -132,8 +138,10 @@ final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
         let scale = retina ? window?.backingScaleFactor ?? 1 : 1
         let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
         let physical = number.map { CGDisplayScreenSize($0.uint32Value) } ?? .zero
+        let pixels = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        resizing.offered(pixels)
         connection.windowChanged(
-            pixels: CGSize(width: bounds.width * scale, height: bounds.height * scale),
+            pixels: pixels,
             millimetres: CGSize(width: bounds.width / screen.frame.width * physical.width,
                                 height: bounds.height / screen.frame.height * physical.height),
             refreshRate: Double(screen.maximumFramesPerSecond))

@@ -15,8 +15,12 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
     private let onClose: () -> Void
 
     private var isShuttingDown = false
-    /// From then on the window keeps its size, and the guest adapts
+    /// From then on the window keeps its size if the guest adapts to it
     private var userSizedWindow = false
+    /// The guest got a size of its own while the window filled the screen
+    private var fitsAfterFullScreen = false
+    /// Fits the window once the guest had time to adapt to it instead
+    private var fitLater: Task<Void, Never>?
     private var closed = false
 
     init(_ vm: QEMUVMEntry, socket: String, qemu: QEMUManager, onClose: @escaping () -> Void) throws {
@@ -55,6 +59,7 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
     private func close() {
         guard !closed else { return }
         closed = true
+        fitLater?.cancel()
         view.disconnect()
         window.delegate = nil
         window.close()
@@ -129,11 +134,40 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
     /// As large as the guest's screen, also after the user changed that
     private func showActualSize() {
         userSizedWindow = false
-        if view.guestSize.width > 0 { guestResized(to: view.guestSize) }
+        if view.guestSize.width > 0 { fitWindow(to: view.guestSize) }
     }
 
+    /// A guest that doesn't adapt to the window has a size that was chosen in
+    /// the guest, so the window adapts, even if the user changed it before.
     private func guestResized(to pixels: CGSize) {
-        guard !userSizedWindow, !window.styleMask.contains(.fullScreen), let screen = window.screen else { return }
+        fitLater?.cancel()
+        guard !window.inLiveResize else { return }      // the user is choosing a size
+        if window.styleMask.contains(.fullScreen) {
+            fitsAfterFullScreen = !view.guestFollows
+        } else if !userSizedWindow {
+            fitWindow(to: pixels)
+        } else if !view.guestFollows {
+            fitOnceSettled()
+        }
+    }
+
+    /// Never right after the user changed the window: the guest may be about
+    /// to adapt.
+    private func fitOnceSettled() {
+        let wait = view.timeUntilGuestSettled
+        guard wait > 0 else { return showActualSize() }
+        fitLater = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            self.guestResized(to: self.view.guestSize)
+        }
+    }
+
+    func windowWillStartLiveResize(_ notification: Notification) { fitLater?.cancel() }
+
+
+    private func fitWindow(to pixels: CGSize) {
+        guard !window.styleMask.contains(.fullScreen), let screen = window.screen else { return }
         let scale = view.retina ? window.backingScaleFactor : 1
         var size = NSSize(width: pixels.width / scale, height: pixels.height / scale)
         let room = window.contentRect(forFrameRect: screen.visibleFrame).size
@@ -149,6 +183,11 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidEndLiveResize(_ notification: Notification) { userSizedWindow = true }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        if fitsAfterFullScreen { showActualSize() }
+        fitsAfterFullScreen = false
+    }
 
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions
                 proposedOptions: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
