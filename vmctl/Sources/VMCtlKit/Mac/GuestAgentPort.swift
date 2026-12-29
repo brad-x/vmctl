@@ -10,20 +10,19 @@ final class GuestAgentPort {
     static let name = "org.qemu.guest_agent.0"
     static let socketFile = "guest-agent.sock"
 
-    /// Our end of the port, and the virtual machine's
-    private let ours: FileHandle, theirs: FileHandle
+    // Pipes, where Virtualization can always write: see ConsolePort
+    private let toGuest = Pipe(), fromGuest = Pipe()
     private let queue = DispatchQueue(label: "vmctl.guest-agent")
     private var listener: DispatchSourceRead?
     private var socketPath: String?
     /// Whether the agent runs in the guest. Only used on `queue`.
     private var isOpen = false
 
-    init() { (ours, theirs) = UnixSocket.pair() }
-
     var configuration: VZVirtioConsolePortConfiguration {
         let port = VZVirtioConsolePortConfiguration()
         port.name = Self.name
-        port.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: theirs, fileHandleForWriting: theirs)
+        port.attachment = VZFileHandleSerialPortAttachment(
+            fileHandleForReading: toGuest.fileHandleForReading, fileHandleForWriting: fromGuest.fileHandleForWriting)
         return port
     }
 
@@ -58,13 +57,13 @@ final class GuestAgentPort {
     /// Pass everything on, both ways, until the client leaves. The agent can
     /// only serve one at a time, so the next one waits.
     private func relay(_ client: Int32) {
-        let agent = ours.fileDescriptor
+        let answers = fromGuest.fileHandleForReading.fileDescriptor
         var ends = [pollfd(fd: client, events: Int16(POLLIN), revents: 0),
-                    pollfd(fd: agent, events: Int16(POLLIN), revents: 0)]
+                    pollfd(fd: answers, events: Int16(POLLIN), revents: 0)]
         var buffer = [UInt8](repeating: 0, count: 65536)
         // Nobody keeps the agent for longer than this without a word
         while poll(&ends, 2, 10_000) > 0 {
-            for (from, to) in [(0, agent), (1, client)] where ends[from].revents != 0 {
+            for (from, to) in [(0, toGuest.fileHandleForWriting.fileDescriptor), (1, client)] where ends[from].revents != 0 {
                 let count = read(ends[from].fd, &buffer, buffer.count)
                 guard count > 0, write(to, buffer, count) == count else { return }
             }

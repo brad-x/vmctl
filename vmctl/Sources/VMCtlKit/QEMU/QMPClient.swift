@@ -61,15 +61,19 @@ final class QMPClient {
 
 /// Sends and receives JSON, one line for each message
 final class LineConnection {
-    private let handle: FileHandle
+    private let handle: FileHandle, output: FileHandle
     /// Received, but not read as a line yet
     private var received = Data()
 
-    init(_ handle: FileHandle) { self.handle = handle }
+    /// - writingTo: if that is another file
+    init(_ handle: FileHandle, writingTo output: FileHandle? = nil) {
+        self.handle = handle
+        self.output = output ?? handle
+    }
 
     func send(_ message: [String: Any]) throws {
         do {
-            try handle.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data("\n".utf8))
+            try output.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data("\n".utf8))
         } catch {
             throw QMPClient.Failure.shuttingDown
         }

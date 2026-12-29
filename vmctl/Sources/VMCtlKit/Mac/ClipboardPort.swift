@@ -70,7 +70,7 @@ final class ConsolePort {
         // Virtualization loses data when it reads much at once: the guest only
         // has room for small pieces. The other way it has to be a pipe, where
         // Virtualization can always write.
-        (toGuest, guestInput) = UnixSocket.pair(inPieces: true)
+        (toGuest, guestInput) = UnixSocket.pairForPieces()
         source = DispatchSource.makeReadSource(fileDescriptor: fromGuest.fileHandleForReading.fileDescriptor,
                                                queue: .main)
         source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.receive() } }

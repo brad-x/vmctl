@@ -50,11 +50,10 @@ enum UnixSocket {
         setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
     }
 
-    /// Two connected sockets
-    /// - inPieces: what is written at once is also read at once
-    static func pair(inPieces: Bool = false) -> (FileHandle, FileHandle) {
+    /// Two connected sockets where what is written at once is also read at once
+    static func pairForPieces() -> (FileHandle, FileHandle) {
         var ends: [Int32] = [-1, -1]
-        socketpair(AF_UNIX, inPieces ? SOCK_DGRAM : SOCK_STREAM, 0, &ends)
+        socketpair(AF_UNIX, SOCK_DGRAM, 0, &ends)
         ends.forEach(surviveHangUp)
         return (FileHandle(fileDescriptor: ends[0], closeOnDealloc: true),
                 FileHandle(fileDescriptor: ends[1], closeOnDealloc: true))

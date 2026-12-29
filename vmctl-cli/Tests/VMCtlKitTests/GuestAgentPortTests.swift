@@ -31,7 +31,8 @@ final class GuestAgentPortTests: XCTestCase {
         try port.listen(in: directory)
         port.changed(GuestAgentPort.name, isOpen: true)
         let attachment = try XCTUnwrap(port.configuration.attachment as? VZFileHandleSerialPortAttachment)
-        let guest = LineConnection(try XCTUnwrap(attachment.fileHandleForReading))
+        let guest = LineConnection(try XCTUnwrap(attachment.fileHandleForReading),
+                                   writingTo: try XCTUnwrap(attachment.fileHandleForWriting))
         // An answer that an earlier client didn't wait for
         try guest.send(["return": 5])
         Thread.detachNewThread {
