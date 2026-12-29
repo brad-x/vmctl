@@ -9,6 +9,8 @@ public struct QEMUProgram: Equatable {
     public let version: String?
     /// QEMU's names for the kinds of display it was built with
     public let displays: Set<String>
+    /// Its kinds of character devices, which connect guests with other programs
+    public var chardevs: Set<String> = []
     /// Whether the window of an external one has a Retina mode
     public var hasRetina = false
 
@@ -31,6 +33,9 @@ public struct QEMUProgram: Equatable {
         let displays = try? runProgram(path, ["-display", "help"])
         var program = QEMUProgram(path: path, version: version.flatMap(Self.version(in:)),
                                   displays: displays.map(Self.displays(inHelp:)) ?? [])
+        if !program.isExternal, let help = try? runProgram(path, ["-chardev", "help"]) {
+            program.chardevs = Self.displays(inHelp: help)
+        }
         if program.isExternal, program.hasCocoa {
             program.hasRetina = ThisComputer().qemuAcceptsDisplay("cocoa,retina=off", program: path)
         }

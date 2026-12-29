@@ -6,7 +6,13 @@ extension QEMUCommandBuilder {
     mutating func addDisplay() {
         var display = showsWindow ? windowDisplay() : vncDisplay()
         if config.uses3D { display += openGLOption(for: display) }
-        if kind(of: display) == "spice-app" || kind(of: display) == "spice" { addSpiceAgent() }
+        if kind(of: display) == "spice-app" || kind(of: display) == "spice" {
+            addSpiceAgent(chardev: "spicevmc")
+        } else if kind(of: display) == Self.ownWindow, arguments.list.contains("virtio-serial"),
+                  host.hasChardev("qemu-vdagent", program: program) {
+            // Always there, as the window can start to share the clipboard at any time
+            addSpiceAgent(chardev: "qemu-vdagent,clipboard=on,mouse=off")
+        }
         arguments.add("-display", display)
     }
 
@@ -80,13 +86,13 @@ extension QEMUCommandBuilder {
 
     /// The channel for SPICE's agent in the guest: it adapts the resolution
     /// to the window and shares the clipboard.
-    private mutating func addSpiceAgent() {
+    private mutating func addSpiceAgent(chardev: String) {
         guard arguments.list.contains("virtio-serial") else {
             warnings.append("this kind of VM has no place for SPICE's agent: "
                 + "no shared clipboard or automatic resolution")
             return
         }
-        arguments.add("-chardev", "spicevmc,id=vdagent,name=vdagent")
+        arguments.add("-chardev", "\(chardev),id=vdagent,name=vdagent")
         arguments.addDevice("virtserialport,chardev=vdagent,name=com.redhat.spice.0")
     }
 }

@@ -28,6 +28,8 @@ public struct VMSettings: Codable {
     public var efi_store: String
     /// "macos" for a macOS guest; absent for Linux/EFI guests
     public var os: String?
+    /// Whether the VM's window shares the clipboard with the guest; on if unset
+    public var clipboard: Bool?
 
     public init(name: String, cpus: Int, memory_mb: Int, disk: String, efi_store: String,
                 os: String? = nil) {

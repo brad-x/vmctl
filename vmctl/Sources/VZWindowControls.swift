@@ -48,7 +48,10 @@ extension VMManager {
             // Without a size of its own, the guest's screen follows the window
             showActualSize: displaySize(of: name).map { size in
                 { [weak view] in view?.window?.setContentSize(view?.convertFromBacking(size) ?? size) }
-            })
+            },
+            clipboard: running.clipboard == nil ? nil : .init(
+                isOn: { config()?.vm.clipboard ?? true },
+                set: { [weak self] isOn in self?.setClipboard(name, isOn) }))
     }
 }
 

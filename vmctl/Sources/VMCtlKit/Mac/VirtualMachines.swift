@@ -300,7 +300,7 @@ extension VMCtl {
     // MARK: - VZ Configuration Builder
 
     private func buildVZConfiguration(
-        vmCfg: VMSettings, guestAgent: GuestAgentPort, diskURL: URL, efiURL: URL,
+        vmCfg: VMSettings, guestAgent: GuestAgentPort, clipboard: ClipboardPort, diskURL: URL, efiURL: URL,
         networkAttachments: [(fileHandle: FileHandle, mac: String)],
         sharedFolders: [SharedFolderConfig],
         extraDisks: [ExtraDiskConfig], vmDir: URL,
@@ -367,6 +367,7 @@ extension VMCtl {
         // Programs in the guest that work with the Mac
         let console = VZVirtioConsoleDeviceConfiguration()
         console.ports[0] = guestAgent.configuration
+        console.ports[1] = clipboard.configuration
         config.consoleDevices = [console]
 
         // Audio
@@ -646,6 +647,7 @@ extension VMCtl {
         // Build Virtualization.framework configuration
         let vzConfig: VZVirtualMachineConfiguration
         var guestAgent: GuestAgentPort?
+        let clipboard = ClipboardPort()
         var discs = DiscSet()
         if !vmCfg.isDocker {
             discs = try DiscSet(cfg, iso: iso, log: log)
@@ -677,7 +679,7 @@ extension VMCtl {
             let agent = GuestAgentPort()
             guestAgent = agent
             vzConfig = try buildVZConfiguration(
-                vmCfg: vmCfg, guestAgent: agent, diskURL: diskURL, efiURL: efiURL,
+                vmCfg: vmCfg, guestAgent: agent, clipboard: clipboard, diskURL: diskURL, efiURL: efiURL,
                 networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
                 sharedFolders: cfg.shared_folders ?? [],
                 extraDisks: cfg.extra_disks ?? [], vmDir: dir,
@@ -706,6 +708,7 @@ extension VMCtl {
         handedOver = true
         Self.runningVMs[vmCfg.name] = running
         running.adoptDiscs(discs)
+        running.clipboard = guestAgent == nil ? nil : clipboard
         if let guestAgent {
             do {
                 try guestAgent.listen(in: dir)

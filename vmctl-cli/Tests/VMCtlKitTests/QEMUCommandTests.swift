@@ -24,6 +24,8 @@ private struct FakeComputer: QEMUHost {
     var displays: Set<String> = ["none", "cocoa", "sdl"]
     var knowsRetina = true
     func displays(of program: String) -> Set<String> { displays }
+    var chardevs: Set<String> = []
+    func hasChardev(_ kind: String, program: String) -> Bool { chardevs.contains(kind) }
     func qemuAcceptsDisplay(_ display: String, program: String) -> Bool {
         knowsRetina || !display.contains("retina=")
     }

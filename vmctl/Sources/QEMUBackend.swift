@@ -223,6 +223,15 @@ class QEMUManager: ObservableObject {
         if worked { windows[name]?.setRetina(isOn) }
     }
 
+    /// The VM's window does it already: this is for the next time.
+    func setClipboard(_ name: String, _ isOn: Bool) async {
+        await perform(name) { vm in
+            var settings = QEMUSettings()
+            settings.sharedClipboard = isOn
+            try vm.change(settings, evenIfRunning: true) { _ in }
+        }
+    }
+
     private func openWindow(_ vm: QEMUVMEntry, socket: String) {
         let name = vm.name
         do {

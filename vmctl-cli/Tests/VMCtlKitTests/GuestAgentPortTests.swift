@@ -66,3 +66,18 @@ final class GuestAgentPortTests: XCTestCase {
     }
 }
 #endif
+
+#if os(macOS)
+final class ClipboardTests: XCTestCase {
+    func testTextFromAGuest() {
+        XCTAssertEqual(QEMUDisplayConnection.text(fromGuest: Data("a\r\nb\0".utf8)), "a\nb")
+        XCTAssertEqual(QEMUDisplayConnection.text(fromGuest: Data("Grüße\n".utf8)), "Grüße\n")
+        XCTAssertEqual(QEMUDisplayConnection.text(fromGuest: Data()), "")
+    }
+
+    func testCharacterDevicesInQEMUsHelp() {
+        let help = "Available chardev backend types: \n  qemu-vdagent\n  socket\n  stdio\n"
+        XCTAssertEqual(QEMUProgram.displays(inHelp: help), ["qemu-vdagent", "socket", "stdio"])
+    }
+}
+#endif

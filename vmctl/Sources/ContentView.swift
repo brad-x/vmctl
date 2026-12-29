@@ -161,13 +161,28 @@ class VMManager: ObservableObject {
         window.collectionBehavior = .fullScreenPrimary
         toolbars[name] = VMWindowToolbar(kind: "vz", controls: controls(name, running, vmView), window: window)
         window.center()
-        window.makeKeyAndOrderFront(nil)
 
         let delegate = VMWindowDelegate(vmName: name, manager: self)
         window.delegate = delegate
         windowDelegates[name] = delegate
 
         displayWindows[name] = window
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func setClipboard(_ name: String, _ isOn: Bool) {
+        do {
+            try vmctl.setClipboard(name: name, isOn)
+        } catch {
+            lastError = error.localizedDescription
+        }
+        shareClipboard(of: name, windowIsInFront: displayWindows[name]?.isKeyWindow == true)
+    }
+
+    /// Only while the VM's window is in front: the guest shouldn't see what is
+    /// copied for other apps.
+    func shareClipboard(of name: String, windowIsInFront: Bool) {
+        VMCtl.runningVMs[name]?.clipboard?.isShared = windowIsInFront && vmctl.sharesClipboard(name: name)
     }
 
     func displaySize(of name: String) -> CGSize? { displaySizes[name] }
@@ -220,6 +235,13 @@ class VMWindowDelegate: NSObject, NSWindowDelegate {
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions
                 proposedOptions: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
         .fullScreenVM
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { shareClipboard(windowIsInFront: true) }
+    func windowDidResignKey(_ notification: Notification) { shareClipboard(windowIsInFront: false) }
+
+    private func shareClipboard(windowIsInFront: Bool) {
+        MainActor.assumeIsolated { manager?.shareClipboard(of: vmName, windowIsInFront: windowIsInFront) }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

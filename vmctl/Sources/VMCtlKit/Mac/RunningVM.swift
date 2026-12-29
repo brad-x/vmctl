@@ -40,6 +40,8 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     private var unplugged: [Int: VZNetworkDeviceAttachment] = [:]
 
     var guestAgent: GuestAgentPort?
+    /// nil for guests that can't share it: macOS and Docker hosts
+    public internal(set) var clipboard: ClipboardPort?
 
     /// A Docker host's docker.sock relay
     public var dockerRelay: DockerRelay?

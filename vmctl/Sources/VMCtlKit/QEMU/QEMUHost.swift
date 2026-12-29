@@ -14,6 +14,8 @@ public protocol QEMUHost {
     func qemuHasDevice(_ device: String, program: String) -> Bool
     /// QEMU's names for the kinds of display a QEMU program has
     func displays(of program: String) -> Set<String>
+    /// Whether a QEMU program has this kind of character device
+    func hasChardev(_ kind: String, program: String) -> Bool
     /// Whether a QEMU program takes this value for -display
     func qemuAcceptsDisplay(_ display: String, program: String) -> Bool
     /// The device file for a disk of this computer
@@ -76,6 +78,10 @@ public struct ThisComputer: QEMUHost {
     }
 
     public func displays(of program: String) -> Set<String> { QEMUProgram.inspect(program).displays }
+
+    public func hasChardev(_ kind: String, program: String) -> Bool {
+        QEMUProgram.inspect(program).chardevs.contains(kind)
+    }
 
     public func qemuAcceptsDisplay(_ display: String, program: String) -> Bool {
         // It checks the first one, and then only prints the help for the second
