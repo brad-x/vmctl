@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// What the optical drives section does to a VM. Each change is saved, and made at once if the VM runs.
 struct OpticalDriveActions {
@@ -103,14 +102,7 @@ struct OpticalDrivesSection: View {
     }
 
     private func choose(for d: OpticalDrive) {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["iso", "img", "dmg", "cdr", "toast"]
-            .compactMap { UTType(filenameExtension: $0) }
-        panel.canChooseDirectories = false
-        panel.message = "Choose a disc image"
-        if let path = d.path {
-            panel.directoryURL = URL(fileURLWithPath: path).deletingLastPathComponent()
-        }
+        let panel = NSOpenPanel.forDisc(insteadOf: d.path)
         if panel.runModal() == .OK, let url = panel.url {
             perform { try await actions.insert(d.drive, url.path) }
         }

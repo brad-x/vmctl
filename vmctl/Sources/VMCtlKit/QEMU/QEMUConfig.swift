@@ -151,16 +151,25 @@ public struct QEMUOpticalDrive: Decodable, Equatable {
     }
 }
 
-/// The kinds of computer vmctl can emulate, by QEMU's names.
 extension QEMUConfig {
     /// Whether a window shows each guest pixel as one pixel of a Retina
     /// screen: sharp and small. Otherwise it's as large as on other screens.
-    /// On unless turned off, as in QEMU's own window.
+    /// On unless turned off.
     public var usesRetina: Bool {
         !(displayType ?? "").split(separator: ",").contains("retina=off")
     }
+
+    /// DISPLAY_TYPE with one of its options changed
+    /// - kind: what comes first if it's another kind of display so far
+    public func displayType(setting option: String, to value: String, kind: String? = nil) -> String {
+        let parts = (displayType ?? "").split(separator: ",").map(String.init)
+        let kept = parts.dropFirst().filter { !$0.hasPrefix(option + "=") }
+        let first = kind ?? parts.first ?? QEMUCommandBuilder.ownWindow
+        return ([first] + kept + ["\(option)=\(value)"]).joined(separator: ",")
+    }
 }
 
+/// The kinds of computer vmctl can emulate, by QEMU's names.
 public enum QEMUArchitecture: String, CaseIterable {
     case x86 = "x86_64"
     case arm = "aarch64"

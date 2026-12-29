@@ -10,6 +10,9 @@ struct QEMUOptions: ParsableArguments {
     @Option(help: "Processor architecture (new VMs: this computer's)")
     var architecture: QEMUArchitecture?
 
+    @Option(help: "Full path of a QEMU program to use instead of vmctl's own; \"\" for vmctl's. One without vmctl's display opens a window itself, or is shown over VNC")
+    var qemuProgram: String?
+
     @Option(help: "CPU model (see options); \"\" for the default")
     var cpuModel: String?
 
@@ -41,7 +44,7 @@ struct QEMUOptions: ParsableArguments {
     @Option(help: "macOS: use the GPU with this in its name for 3D; \"\" for any")
     var gpu: String?
 
-    @Option(help: "QEMU's -display for windows; \"\" for the default")
+    @Option(help: "QEMU's -display for windows; \"\" for the default. On a Mac, the kind of window depends on the QEMU program")
     var display: String?
 
     @Flag(inversion: .prefixedNo,
@@ -69,6 +72,7 @@ struct QEMUOptions: ParsableArguments {
     func settings() throws -> QEMUSettings {
         var settings = QEMUSettings()
         settings.architecture = architecture
+        settings.program = qemuProgram.map { NSString(string: $0).expandingTildeInPath }
         settings.cpuType = cpuModel
         settings.cpuTopology = cpuTopology
         settings.firmwareType = firmware
@@ -88,7 +92,7 @@ struct QEMUOptions: ParsableArguments {
     }
 
     var isEmpty: Bool {
-        let given: [Any?] = [architecture, cpuModel, cpuTopology, firmware, firmwareFile, firmwareSettings,
+        let given: [Any?] = [architecture, qemuProgram, cpuModel, cpuTopology, firmware, firmwareFile, firmwareSettings,
                              secureBoot, tpm, clock, graphics, gpu, display, hvdbt, usbVersion, usbTablet]
         return given.allSatisfy { $0 == nil } && share.isEmpty
     }

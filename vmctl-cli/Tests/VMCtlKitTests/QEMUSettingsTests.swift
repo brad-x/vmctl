@@ -189,6 +189,9 @@ final class QEMUSettingsTests: XCTestCase {
         }
         check("memory") { $0.memorySize = "lots" }
         check("firmware") { $0.firmwareType = "coreboot" }
+        check("no program") { $0.program = "/nowhere/qemu-system-ppc" }
+        check("not a full path") { $0.program = "qemu-system-ppc" }
+        check("not QEMU") { $0.program = "/usr/bin/true" }
         check("clock") { $0.clock = "UTC+1" }
         check("USB") { $0.usbVersion = "4" }
         check("subnet") { $0.networks = try QEMUNetwork.list(from: ["mode=shared,subnet=10.0.0.5/24"]) }

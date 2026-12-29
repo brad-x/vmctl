@@ -4,16 +4,7 @@ import Foundation
 
 extension QEMUCommandBuilder {
     mutating func addDisplay() {
-        var display = showsWindow ? config.displayType ?? defaultWindow : vncDisplay()
-        if kind(of: display) == "sdl", host.isMac, host.isBundled(program) {
-            warnings.append("the QEMU in vmctl.app has no SDL display: using QEMU's own window")
-            display = defaultWindow
-        }
-        if kind(of: display) == Self.ownWindow {
-            // Retina is up to vmctl's window: QEMU doesn't know the option
-            display = display.split(separator: ",").filter { !$0.hasPrefix("retina=") }.joined(separator: ",")
-            display += ",socket=\(path(Self.displaySocket).asQEMUValue)"
-        }
+        var display = showsWindow ? windowDisplay() : vncDisplay()
         if config.uses3D { display += openGLOption(for: display) }
         if kind(of: display) == "spice-app" || kind(of: display) == "spice" { addSpiceAgent() }
         arguments.add("-display", display)
@@ -23,8 +14,35 @@ extension QEMUCommandBuilder {
     static let ownWindow = "vmctl"
     static let displaySocket = "display.sock"
 
-    private var defaultWindow: String {
-        host.isMac ? "cocoa,show-cursor=off" : "gtk,show-cursor=off"
+    // MARK: Windows
+
+    private mutating func windowDisplay() -> String {
+        guard host.isMac else { return config.displayType ?? "gtk,show-cursor=off" }
+        // Someone who asks for another kind, such as egl-headless, gets it.
+        // Which kind of window it is depends on what QEMU can do.
+        if let display = config.displayType, !["", "cocoa", "sdl", Self.ownWindow].contains(kind(of: display)) {
+            return display
+        }
+        let displays = host.displays(of: program)
+        if displays.contains(Self.ownWindow) {
+            return "\(Self.ownWindow),socket=\(path(Self.displaySocket).asQEMUValue)"
+        }
+        if displays.contains("cocoa") { return cocoaWindow() }
+
+        let port = config.vncPort.map { " on localhost:\($0)" } ?? ""
+        warnings.append("\(program) can't open a window: the VM is shown over VNC\(port)")
+        return vncDisplay()
+    }
+
+    /// The window of a QEMU that isn't vmctl's
+    private func cocoaWindow() -> String {
+        var display = config.displayType ?? ""
+        if kind(of: display) != "cocoa" {
+            display = "cocoa,show-cursor=off" + (config.usesRetina ? "" : ",retina=off")
+        }
+        if host.qemuAcceptsDisplay(display, program: program) { return display }
+        // Only some builds of QEMU know this one
+        return display.split(separator: ",").filter { !$0.hasPrefix("retina=") }.joined(separator: ",")
     }
 
     /// The first word of a display setting: "cocoa" of "cocoa,show-cursor=off"

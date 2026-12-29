@@ -4,13 +4,15 @@ import IOSurface
 /// Shows the screen of a QEMU VM, and sends it the keyboard and the mouse.
 @MainActor
 final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
-    /// The guest's screen has a new size, in pixels
     /// See QEMUConfig.usesRetina
-    var retina = true
+    var retina = true { didSet { if retina != oldValue { reportSize() } } }
+    /// The guest's screen has a new size, in pixels
     var onGuestResized: ((CGSize) -> Void)?
     var onDisconnected: (() -> Void)?
     /// Whether the guest has the mouse, and only Control-Option-G frees it
     var onCaptureChanged: ((Bool) -> Void)?
+    /// Whether the guest takes positions (a tablet) or movements (a mouse)
+    var onMouseModeChanged: ((_ takesPositions: Bool) -> Void)?
 
     private(set) var guestSize = CGSize.zero
     private var connection: QEMUDisplayConnection?
@@ -137,6 +139,13 @@ final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
             refreshRate: Double(screen.maximumFramesPerSecond))
     }
 
+    /// What the window shows, in the guest's own size
+    func screenshot() throws -> CGImage {
+        guard let image = (picture.contents as? IOSurface)?.picture() else { throw VMCtlError.configError("the VM hasn't shown anything yet")
+        }
+        return image
+    }
+
     // MARK: Pointer
     //
     // With positions, the Mac's own pointer takes the shape of the guest's, so
@@ -158,6 +167,7 @@ final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
         self.takesPositions = takesPositions
         if takesPositions { isCaptured = false }
         updatePointer()
+        onMouseModeChanged?(takesPositions)
     }
 
     private func image(of pointer: QEMUPointer) -> CGImage? {
@@ -208,6 +218,12 @@ final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
         trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited,
                                                               .inVisibleRect], owner: self))
+    }
+
+    /// Give the mouse to a guest that takes movements.
+    func captureMouse() {
+        guard connection != nil, !takesPositions else { return }
+        isCaptured = true
     }
 
     /// Hide the pointer and send every movement to the guest, or stop that.
@@ -282,7 +298,15 @@ final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
 
     // MARK: Keyboard
 
-    /// Command keys are the guest's while it has the pointer, as in QEMU's own window.
+    /// Press keys that macOS would keep, and release them again.
+    func press(_ combination: KeyCombination) async {
+        let keys = combination.keys.compactMap(QEMUKeys.linuxCode)
+        keys.forEach { connection?.key($0, down: true) }
+        try? await Task.sleep(for: KeyCombination.duration)
+        keys.reversed().forEach { connection?.key($0, down: false) }
+    }
+
+    /// Command keys are the guest's while it has the pointer.
     private var takesCommandKeys: Bool { isCaptured || (takesPositions && pointerInside) }
 
     override func keyDown(with event: NSEvent) {
