@@ -617,6 +617,11 @@ struct DockerServe: ParsableCommand {
         let listenFD = fds[0]
         free(fds)
         signal(SIGHUP, SIG_IGN)
+        // From macOS 27 on, launchd also runs us when it has just loaded the
+        // agent, with nobody there. It runs us again for the first connection.
+        var connection = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
+        guard poll(&connection, 1, 5000) > 0 else { return }
+
         let vmName = name
         print("[vmctl] docker serve \(vmName) (PID \(getpid()))")
         fflush(stdout)

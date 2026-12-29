@@ -33,7 +33,7 @@ public struct QEMUProgram: Equatable {
         let displays = try? runProgram(path, ["-display", "help"])
         var program = QEMUProgram(path: path, version: version.flatMap(Self.version(in:)),
                                   displays: displays.map(Self.displays(inHelp:)) ?? [])
-        if !program.isExternal, let help = try? runProgram(path, ["-chardev", "help"]) {
+        if !program.isExternal, let help = try? runProgram(path, ["-machine", "none", "-chardev", "help"]) {
             program.chardevs = Self.displays(inHelp: help)
         }
         if program.isExternal, program.hasCocoa {

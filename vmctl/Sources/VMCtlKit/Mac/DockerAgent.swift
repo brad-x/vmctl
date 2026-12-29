@@ -197,6 +197,9 @@ extension VMCtl {
         guard Self.launchctl(["kickstart", job]) == 0 else {
             throw VMCtlError.startFailed(name, "launchctl kickstart \(Self.dockerAgentLabel) failed")
         }
+        // It starts the VM for a connection, even one that doesn't ask anything
+        let connection = try UnixSocket.connect(to: Self.dockerSocket(vmDir: dir).path)
+        defer { try? connection?.close() }
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
             if isRunning(dir: dir) { return true }
