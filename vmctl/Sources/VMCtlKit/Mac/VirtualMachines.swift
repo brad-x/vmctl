@@ -121,57 +121,6 @@ extension VMCtl {
         try saveConfig(cfg, to: target.appendingPathComponent("vm.yaml"))
     }
 
-    // MARK: IP Lookup
-
-    public static func lookupIP(forMAC mac: String) -> String? {
-        let norm = normalizeMAC(mac)
-        if let ip = parseDHCPDLeases(targetMAC: norm) { return ip }
-        return parseARPTable(strippedMAC: stripLeadingZerosMAC(mac))
-    }
-
-    public static func normalizeMAC(_ mac: String) -> String {
-        mac.split(separator: ":").map {
-            $0.lowercased().leftPad(toLength: 2, with: "0")
-        }.joined(separator: ":")
-    }
-
-    public static func stripLeadingZerosMAC(_ mac: String) -> String {
-        mac.split(separator: ":").map {
-            let s = $0.lowercased().drop(while: { $0 == "0" })
-            return s.isEmpty ? "0" : String(s)
-        }.joined(separator: ":")
-    }
-
-    private static func parseDHCPDLeases(targetMAC: String) -> String? {
-        guard let text = try? String(contentsOfFile: "/var/db/dhcpd_leases", encoding: .utf8)
-        else { return nil }
-        var ip: String?
-        for line in text.components(separatedBy: .newlines) {
-            let l = line.trimmingCharacters(in: .whitespaces)
-            if l.hasPrefix("ip_address=") {
-                ip = String(l.dropFirst(11))
-            } else if l.hasPrefix("hw_address=") {
-                var hw = String(l.dropFirst(11))
-                if let comma = hw.firstIndex(of: ",") { hw = String(hw[hw.index(after: comma)...]) }
-                if normalizeMAC(hw) == targetMAC, let ip { return ip }
-            } else if l == "}" {
-                ip = nil
-            }
-        }
-        return nil
-    }
-
-    private static func parseARPTable(strippedMAC: String) -> String? {
-        guard let out = try? shellOutput(["/usr/sbin/arp", "-a"]) else { return nil }
-        for line in out.components(separatedBy: .newlines) {
-            let parts = line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
-            if parts.count >= 4, parts[3].lowercased() == strippedMAC {
-                return parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "()"))
-            }
-        }
-        return nil
-    }
-
     // MARK: Environment
 
     public static func extendedEnv() -> [String: String] {
@@ -890,14 +839,5 @@ extension VMCtl {
         for net in nets {
             _ = macForInterface(vmID: paths.vmID, ifname: net.name, macDir: paths.macDir)
         }
-    }
-}
-
-// MARK: - String Helpers
-
-extension StringProtocol {
-    func leftPad(toLength len: Int, with char: Character) -> String {
-        let s = String(self)
-        return s.count >= len ? s : String(repeating: char, count: len - s.count) + s
     }
 }

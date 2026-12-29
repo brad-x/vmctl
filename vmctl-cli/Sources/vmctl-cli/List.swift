@@ -135,13 +135,10 @@ struct List: ParsableCommand {
         case .shuttingDown(let number): (status, pid) = ("stopping", number)
         }
         var interfaces: [String: VMEntry.InterfaceInfo] = [:]
+        let addresses = vm.isRunning ? vm.ipAddresses() : [:]
         for (number, network) in (vm.config.networks ?? []).enumerated() where network.mode != "none" {
             let mac = vm.macAddress(of: network)
-            var ip: String?
-            #if os(macOS)
-            if pid != nil { ip = VMCtl.lookupIP(forMAC: mac) }
-            #endif
-            interfaces["net\(number)"] = VMEntry.InterfaceInfo(mac: mac, ip: ip)
+            interfaces["net\(number)"] = VMEntry.InterfaceInfo(mac: mac, ip: addresses[mac])
         }
         return VMEntry(
             name: vm.directory.lastPathComponent, dir: vm.directory.path, status: status, pid: pid,

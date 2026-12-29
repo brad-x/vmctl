@@ -5,9 +5,15 @@ import PackageDescription
 #if os(macOS)
 let kitExcludes: [String] = []
 let cliExcludes = ["Linux"]
+// The command's own Info.plist, inside the program: from macOS 27 on, only
+// programs with an identity are told about other computers on the network
+let cliLinkerSettings: [LinkerSetting] = [.unsafeFlags(
+    ["-sectcreate", "__TEXT", "__info_plist", Context.packageDirectory + "/Info.plist"]
+        .flatMap { ["-Xlinker", $0] })]
 #else
 let kitExcludes = ["Mac"]
 let cliExcludes = ["Mac"]
+let cliLinkerSettings: [LinkerSetting] = []
 #endif
 
 let package = Package(
@@ -26,7 +32,7 @@ let package = Package(
         .executableTarget(name: "vmctl-cli", dependencies: [
             "VMCtlKit",
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
-        ], exclude: cliExcludes),
+        ], exclude: cliExcludes, linkerSettings: cliLinkerSettings),
         .testTarget(name: "VMCtlKitTests", dependencies: ["VMCtlKit"]),
     ]
 )
