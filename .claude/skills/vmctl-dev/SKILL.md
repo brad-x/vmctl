@@ -28,6 +28,11 @@ Every change: branch + `tea pr create --repo brad/<repo>` (`gh` for homebrew-cus
   - `VMWindowToolbar` holds the title-bar buttons of both kinds of VM. A window shows those whose action its `VMWindowControls` has.
   - Only the app opens these windows: `vmctl start NAME --gui` starts the VM without one. A test that must show a window has to go through the app.
   - `GuestResizing` decides whether the window follows the guest or the other way round. It must never snap back while a Linux guest is still adapting (user's condition).
+- **Clipboard** (text only): on by default, but only while the VM's window is in front (user's condition: a guest mustn't see what is copied for other apps). `SharedClipboard` has these rules for both kinds of VM, and the guest gets the Mac's text only when it asks. The guest needs SPICE's agent. QEMU VMs: messages of `-display vmctl` and a `qemu-vdagent` chardev. Virtualization VMs: `SpiceAgent` speaks the agent's protocol itself, because Apple's `VZSpiceAgentPortAttachment` ignores a change of `sharesClipboard` in a running VM.
+- **Ports of Virtualization VMs** (`ConsolePort`, `GuestAgentPort`): what Virtualization reads from us at once must be small, or the rest is lost, so the way to the guest is a datagram socket with pieces of 1 KB. The way back is a pipe: with a full socket the channel dies.
+- **IP addresses** (`IPLookup.swift`): DHCP leases, then the system's ARP table, then the QEMU guest agent, which works in both kinds of VM. macOS 27 gives the table only to programs with a bundle identifier; the command has its own from `vmctl-cli/Info.plist`. An address outside of a shared network's subnet is an old one.
+- **Docker hosts** run Fedora CoreOS (Fedora's `applehv` image, kept in `~/.vmctl/.coreos`). `system.img` is disposable: it's made again when `DockerSetup`, the Ignition setup that the guest fetches over vsock, comes out differently. `data.img` has everything of the user's. CoreOS updates itself for the next start (rpm-ostree `stage`; Zincati is masked, as it restarts). Downloads are announced and show their progress (user's wish).
+  - A LaunchAgent starts the host for the first connection. macOS 27 also runs it as soon as it's loaded, so `docker serve` leaves when nobody connects.
 - A QEMU without `-display vmctl` in `-display help` is **external**, wherever it's installed: it opens its own window or is shown over VNC, and is marked EXTERNAL.
 - Secure Boot on Intel Macs uses `edk2-x86_64-secure-nosmm-code.fd`, our own firmware build (`qemu/firmware/build.sh`, needs Docker): Hypervisor.framework has no System Management Mode, and qemu.org's secure firmware stops without it. On a QEMU bump, check whether the edk2 version changed.
 
@@ -54,13 +59,18 @@ Every change: branch + `tea pr create --repo brad/<repo>` (`gh` for homebrew-cus
 - Run `boot-test.sh` with `/bin/bash` or directly, not with MacPorts' `bash`: on macOS 27, `arp` finds nothing for a program without a bundle identifier, and the guest seems not to answer.
 - In a script sent to `ssh HOST bash -s`, give inner `ssh` commands `-n`, or they swallow the rest of the script.
 - The first boot of a fresh Windows clone can ignore the power button; vmctl turns it off after two minutes. Test shutting down on the second.
+- Is an agent running in a guest? QMP `query-chardev`: `frontend-open` of `vdagent` (clipboard) and `qga0` (guest agent).
+- Docker hosts: with `VMCTL_HOME` elsewhere the LaunchAgent gets a hash in its name; `launchctl bootout` it and delete its plist and log afterwards, and check that `docker context ls` still names the user's socket. Without a docker command, talk to `docker.sock` over HTTP. A new host downloads 1 GB.
+- A QEMU that hangs: see the `qemu-hvdbt` skill.
 - Clean up `/tmp/x` and processes afterwards (`pgrep -fl /tmp/x`).
 
 ## Test the app
 - The sidebar is one folder tree for both kinds of VM, each row badged VZ / QEMU-HVF / QEMU-HVDBT / QEMU-TCG. It is at least 250 pt wide; check long names after row changes. The app refreshes every 10 s.
 - Test visually on the test Mac (Ghostty on the Intel Mac has no Screen Recording): codesign the .app, `rsync` it to /tmp/x, and launch it in the GUI session with a bare environment, as Finder would: `sudo -n launchctl asuser $(id -u) sudo -n -u $(id -un) /usr/bin/env -i HOME=$HOME USER=$USER PATH=/usr/bin:/bin:/usr/sbin:/sbin VMCTL_HOME=/tmp/x/vms /tmp/x/vmctl.app/Contents/MacOS/vmctl &`.
 - Screenshot: `$GLTEST/tools/winid vmctl` → id of the `[vmctl]` window → `screencapture -x -o -l <id> f.png; sips -Z 1100 f.png`, scp back, Read it. `-l` also captures a window that isn't on screen.
-- No clicking over ssh. To run the app's own actions, build it with a temporary file that is never committed: a function called from ContentView's `.onAppear` when an environment variable is set, which calls QEMUManager, VMLibrary and VMManager and writes a log. Remove it before committing, and say in the PR that no buttons were clicked.
+- No clicking over ssh. To run the app's own actions, build it with a temporary file that is never committed: a function called from ContentView's `.onAppear` when an environment variable is set, which calls QEMUManager, VMLibrary and VMManager and writes a log. Remove it before committing, and say in the PR that no buttons were clicked. Better, keep it in a second worktree of the branch, where it can't be committed by mistake.
+- Clipboard and focus can be tested this way too: a Debian guest with Xorg, openbox, `spice-vdagent` and `xclip` answers over ssh. Try large texts (60 KB, 900 KB), a restart of the agent, and the window in the background.
+- A SwiftUI sheet can be pictured without clicking: put it into an `NSHostingView` in an off-screen window and use `cacheDisplay`.
 - On the Intel Mac a Virtualization VM with an empty disk stops at once ("Internal Virtualization error").
 
 ## Three kinds of build
@@ -79,7 +89,7 @@ On a Mac, all need macOS 26 or later. The cask installs the released pkg. There 
 
 The user decides when, and which version. Publishing, and each merge, needs their word.
 
-1. **Prepare.** If QEMU or the engine changed, release those first (`qemu-hvdbt` skill), then change `qemu/sources.list` through a PR. Once all PRs are merged, check out `origin/main` in a clean tree.
+1. **Prepare.** If QEMU or the engine changed, release those first (`qemu-hvdbt` skill), then change `qemu/sources.list` through a PR. Once all PRs are merged, check out `origin/main` in a clean tree. If QEMU's source in `qemu/.work/qemu` was patched by hand for a trial, delete it and both `build/qemu` folders, so that the release is built from the released patch.
 2. **Trial.** `./package.sh <version>-trial1` (`TRIAL=1` allows uncommitted changes) and let the user install the pkg. On both kinds of Mac: a QEMU VM and a Virtualization VM start, vmctl's window shows the guest, 3D works, and on Apple silicon an x86 VM runs with the engine.
 3. **Build.** `./package.sh <version>`. `Release/<version>` gets the pkg, the zip (app only), the source archive and `SHA256SUMS`. The version in the app comes from the argument, nothing in the repository needs a bump.
 4. **Tag** that commit `v<version>` (annotated) and push the tag.
