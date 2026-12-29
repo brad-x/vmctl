@@ -28,7 +28,7 @@ final class SpiceAgent {
     /// More than this is nothing we asked for
     private static let largestMessage = 16 << 20
 
-    /// Gets what is for the guest
+    /// Gets what is for the guest, in pieces of about 1 KB
     private let output: (Data) -> Void
     private var received = Data()
     private var message = Data()
@@ -82,12 +82,10 @@ final class SpiceAgent {
     private func send(_ kind: Kind, _ body: Data) {
         // protocol, type, 8 bytes for the sender's own use, size
         let whole = Self.data([Self.protocolVersion, kind.rawValue, 0, 0, UInt32(body.count)]) + body
-        var chunks = Data()
         for start in stride(from: 0, to: whole.count, by: Self.largestChunk) {
             let chunk = whole.dropFirst(start).prefix(Self.largestChunk)
-            chunks += Self.data([Self.clientPort, UInt32(chunk.count)]) + chunk
+            output(Self.data([Self.clientPort, UInt32(chunk.count)]) + chunk)
         }
-        output(chunks)
     }
 
     // MARK: From the guest

@@ -58,15 +58,21 @@ final class ConsolePort {
     var onReceived: ((Data) -> Void)?
 
     private let name: String
-    private let ours: FileHandle, theirs: FileHandle
+    /// Our end of the way to the guest, and Virtualization's
+    private let toGuest: FileHandle, guestInput: FileHandle
+    private let fromGuest = Pipe()
     private let sending = DispatchQueue(label: "vmctl.console-port")
     private let source: DispatchSourceRead
     private var isOpen = false
 
     init(name: String) {
         self.name = name
-        (ours, theirs) = UnixSocket.pair()
-        source = DispatchSource.makeReadSource(fileDescriptor: ours.fileDescriptor, queue: .main)
+        // Virtualization loses data when it reads much at once: the guest only
+        // has room for small pieces. The other way it has to be a pipe, where
+        // Virtualization can always write.
+        (toGuest, guestInput) = UnixSocket.pair(inPieces: true)
+        source = DispatchSource.makeReadSource(fileDescriptor: fromGuest.fileHandleForReading.fileDescriptor,
+                                               queue: .main)
         source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.receive() } }
         source.resume()
     }
@@ -74,7 +80,8 @@ final class ConsolePort {
     var configuration: VZVirtioConsolePortConfiguration {
         let port = VZVirtioConsolePortConfiguration()
         port.name = name
-        port.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: theirs, fileHandleForWriting: theirs)
+        port.attachment = VZFileHandleSerialPortAttachment(
+            fileHandleForReading: guestInput, fileHandleForWriting: fromGuest.fileHandleForWriting)
         return port
     }
 
@@ -85,14 +92,21 @@ final class ConsolePort {
     }
 
     /// Dropped if nobody is there: it would wait for whoever opens the port next.
+    /// - data: at most 2048 bytes
     func send(_ data: Data) {
         guard isOpen else { return }
-        sending.async { [ours] in try? ours.write(contentsOf: data) }
+        sending.async { [toGuest] in
+            // This kind of socket doesn't wait for room by itself
+            while data.withUnsafeBytes({ write(toGuest.fileDescriptor, $0.baseAddress, $0.count) }) < 0,
+                  errno == ENOBUFS || errno == EAGAIN {
+                usleep(200)
+            }
+        }
     }
 
     private func receive() {
         var buffer = [UInt8](repeating: 0, count: 65536)
-        let count = read(ours.fileDescriptor, &buffer, buffer.count)
+        let count = read(fromGuest.fileHandleForReading.fileDescriptor, &buffer, buffer.count)
         if count > 0 { onReceived?(Data(buffer[..<count])) } else { stop() }
     }
 

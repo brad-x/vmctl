@@ -51,9 +51,10 @@ enum UnixSocket {
     }
 
     /// Two connected sockets
-    static func pair() -> (FileHandle, FileHandle) {
+    /// - inPieces: what is written at once is also read at once
+    static func pair(inPieces: Bool = false) -> (FileHandle, FileHandle) {
         var ends: [Int32] = [-1, -1]
-        socketpair(AF_UNIX, SOCK_STREAM, 0, &ends)
+        socketpair(AF_UNIX, inPieces ? SOCK_DGRAM : SOCK_STREAM, 0, &ends)
         ends.forEach(surviveHangUp)
         return (FileHandle(fileDescriptor: ends[0], closeOnDealloc: true),
                 FileHandle(fileDescriptor: ends[1], closeOnDealloc: true))
