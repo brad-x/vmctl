@@ -29,7 +29,7 @@ final class GuestAgentPortTests: XCTestCase {
     func testAddressesFromTheAgent() throws {
         let port = GuestAgentPort()
         try port.listen(in: directory)
-        port.setOpen(true)
+        port.changed(GuestAgentPort.name, isOpen: true)
         let attachment = try XCTUnwrap(port.configuration.attachment as? VZFileHandleSerialPortAttachment)
         let guest = LineConnection(try XCTUnwrap(attachment.fileHandleForReading))
         // An answer that an earlier client didn't wait for

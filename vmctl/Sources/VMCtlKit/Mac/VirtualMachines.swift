@@ -299,6 +299,7 @@ extension VMCtl {
 
     // MARK: - VZ Configuration Builder
 
+    @MainActor
     private func buildVZConfiguration(
         vmCfg: VMSettings, guestAgent: GuestAgentPort, clipboard: ClipboardPort, diskURL: URL, efiURL: URL,
         networkAttachments: [(fileHandle: FileHandle, mac: String)],
@@ -708,11 +709,16 @@ extension VMCtl {
         handedOver = true
         Self.runningVMs[vmCfg.name] = running
         running.adoptDiscs(discs)
-        running.clipboard = guestAgent == nil ? nil : clipboard
         if let guestAgent {
+            running.clipboard = clipboard
+            let observer = ConsolePortObserver { [weak guestAgent, weak clipboard] name, isOpen in
+                guestAgent?.changed(name, isOpen: isOpen)
+                MainActor.assumeIsolated { clipboard?.changed(name, isOpen: isOpen) }
+            }
+            (machine.consoleDevices.first as? VZVirtioConsoleDevice)?.delegate = observer
+            running.consolePortObserver = observer
             do {
                 try guestAgent.listen(in: dir)
-                (machine.consoleDevices.first as? VZVirtioConsoleDevice)?.delegate = guestAgent
                 running.guestAgent = guestAgent
             } catch {
                 log("Guest agent: \(error.localizedDescription)")

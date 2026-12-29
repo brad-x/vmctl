@@ -50,6 +50,15 @@ enum UnixSocket {
         setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
     }
 
+    /// Two connected sockets
+    static func pair() -> (FileHandle, FileHandle) {
+        var ends: [Int32] = [-1, -1]
+        socketpair(AF_UNIX, SOCK_STREAM, 0, &ends)
+        ends.forEach(surviveHangUp)
+        return (FileHandle(fileDescriptor: ends[0], closeOnDealloc: true),
+                FileHandle(fileDescriptor: ends[1], closeOnDealloc: true))
+    }
+
     /// Make a socket that others connect to, instead of one left behind there.
     static func listen(at path: String) throws -> Int32 {
         var address = try address(of: path)

@@ -1,13 +1,13 @@
 import AppKit
 
-/// Shares the Mac's clipboard with the guest of a QEMU VM, as long as the VM's
-/// window is in front: the guest shouldn't see what is copied for other apps.
+/// Shares the Mac's clipboard with a guest, as long as the VM's window is in
+/// front: the guest shouldn't see what is copied for other apps.
 ///
 /// The Mac's text is offered, and only read once the guest asks for it. macOS
 /// tells the user when an app reads the clipboard.
 @MainActor
-final class QEMUClipboard {
-    var connection: QEMUDisplayConnection? { didSet { update() } }
+final class SharedClipboard {
+    weak var connection: GuestClipboard? { didSet { update() } }
     var isOn: Bool { didSet { update() } }
     var windowIsInFront = false { didSet { if windowIsInFront != oldValue { update() } } }
 

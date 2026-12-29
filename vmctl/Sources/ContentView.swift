@@ -24,6 +24,7 @@ class VMManager: ObservableObject {
 
     /// Window delegates — must be retained for the lifetime of the window.
     private var windowDelegates: [String: VMWindowDelegate] = [:]
+    fileprivate var clipboards: [String: SharedClipboard] = [:]
     private var toolbars: [String: VMWindowToolbar] = [:]
 
     /// The size of the screen that a VM was started with, if one was given
@@ -159,6 +160,7 @@ class VMManager: ObservableObject {
         window.title = name
         window.contentView = vmView
         window.collectionBehavior = .fullScreenPrimary
+        if let port = running.clipboard { shareClipboard(of: name, port) }
         toolbars[name] = VMWindowToolbar(kind: "vz", controls: controls(name, running, vmView), window: window)
         window.center()
 
@@ -171,18 +173,20 @@ class VMManager: ObservableObject {
     }
 
     func setClipboard(_ name: String, _ isOn: Bool) {
+        clipboards[name]?.isOn = isOn
         do {
             try vmctl.setClipboard(name: name, isOn)
         } catch {
             lastError = error.localizedDescription
         }
-        shareClipboard(of: name, windowIsInFront: displayWindows[name]?.isKeyWindow == true)
     }
 
-    /// Only while the VM's window is in front: the guest shouldn't see what is
-    /// copied for other apps.
-    func shareClipboard(of name: String, windowIsInFront: Bool) {
-        VMCtl.runningVMs[name]?.clipboard?.isShared = windowIsInFront && vmctl.sharesClipboard(name: name)
+    private func shareClipboard(of name: String, _ port: ClipboardPort) {
+        let clipboard = SharedClipboard(isOn: vmctl.sharesClipboard(name: name))
+        port.onGuestWantsText = { [weak clipboard] in clipboard?.guestWantsText() }
+        port.onGuestCopied = { [weak clipboard] in clipboard?.guestCopied($0) }
+        clipboard.connection = port
+        clipboards[name] = clipboard
     }
 
     func displaySize(of name: String) -> CGSize? { displaySizes[name] }
@@ -207,6 +211,7 @@ class VMManager: ObservableObject {
         guard let window = displayWindows.removeValue(forKey: name) else { return }
         windowDelegates.removeValue(forKey: name)
         toolbars.removeValue(forKey: name)
+        clipboards.removeValue(forKey: name)?.windowIsInFront = false
         if window.styleMask.contains(.fullScreen) {
             window.toggleFullScreen(nil)
             // Give the fullscreen animation time to complete before hiding
@@ -241,7 +246,7 @@ class VMWindowDelegate: NSObject, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) { shareClipboard(windowIsInFront: false) }
 
     private func shareClipboard(windowIsInFront: Bool) {
-        MainActor.assumeIsolated { manager?.shareClipboard(of: vmName, windowIsInFront: windowIsInFront) }
+        MainActor.assumeIsolated { manager?.clipboards[vmName]?.windowIsInFront = windowIsInFront }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

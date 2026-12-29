@@ -21,7 +21,7 @@ final class QEMUDisplayView: NSView, QEMUDisplayConnectionDelegate {
     /// See GuestResizing
     var timeUntilGuestSettled: TimeInterval { resizing.timeUntilSettled() }
     private var connection: QEMUDisplayConnection? { didSet { clipboard.connection = connection } }
-    let clipboard = QEMUClipboard(isOn: true)
+    let clipboard = SharedClipboard(isOn: true)
 
     private let picture = CALayer()
     private let pointerLayer = CALayer()

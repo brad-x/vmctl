@@ -40,6 +40,7 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     private var unplugged: [Int: VZNetworkDeviceAttachment] = [:]
 
     var guestAgent: GuestAgentPort?
+    var consolePortObserver: ConsolePortObserver?
     /// nil for guests that can't share it: macOS and Docker hosts
     public internal(set) var clipboard: ClipboardPort?
 
@@ -274,6 +275,7 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
         // Tear down the control socket listener
         stopControlListener()
         guestAgent?.stop()
+        MainActor.assumeIsolated { clipboard?.stop() }
         dockerRelay?.stop()
         dockerRelay = nil
         idleTimer?.cancel()

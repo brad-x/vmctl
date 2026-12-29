@@ -6,7 +6,7 @@ import Virtualization
 /// The guest finds the port it knows from QEMU, so the qemu-guest-agent package
 /// needs no settings. On the Mac the port is served as guest-agent.sock in the
 /// VM's folder, as QEMU does it: other vmctl processes can use it as well.
-final class GuestAgentPort: NSObject, VZVirtioConsoleDeviceDelegate {
+final class GuestAgentPort {
     static let name = "org.qemu.guest_agent.0"
     static let socketFile = "guest-agent.sock"
 
@@ -18,13 +18,7 @@ final class GuestAgentPort: NSObject, VZVirtioConsoleDeviceDelegate {
     /// Whether the agent runs in the guest. Only used on `queue`.
     private var isOpen = false
 
-    override init() {
-        var ends: [Int32] = [-1, -1]
-        socketpair(AF_UNIX, SOCK_STREAM, 0, &ends)
-        ends.forEach(UnixSocket.surviveHangUp)
-        ours = FileHandle(fileDescriptor: ends[0], closeOnDealloc: true)
-        theirs = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
-    }
+    init() { (ours, theirs) = UnixSocket.pair() }
 
     var configuration: VZVirtioConsolePortConfiguration {
         let port = VZVirtioConsolePortConfiguration()
@@ -33,15 +27,9 @@ final class GuestAgentPort: NSObject, VZVirtioConsoleDeviceDelegate {
         return port
     }
 
-    func consoleDevice(_ device: VZVirtioConsoleDevice, didOpen port: VZVirtioConsolePort) {
-        if port.name == Self.name { setOpen(true) }
+    func changed(_ name: String?, isOpen: Bool) {
+        if name == Self.name { queue.async { self.isOpen = isOpen } }
     }
-
-    func consoleDevice(_ device: VZVirtioConsoleDevice, didClose port: VZVirtioConsolePort) {
-        if port.name == Self.name { setOpen(false) }
-    }
-
-    func setOpen(_ open: Bool) { queue.async { self.isOpen = open } }
 
     func listen(in vmDirectory: URL) throws {
         let path = vmDirectory.appendingPathComponent(Self.socketFile).path
