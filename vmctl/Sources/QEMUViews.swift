@@ -20,6 +20,7 @@ struct QEMUSidebarRow: View {
                     .font(.system(size: 13))
             }
             Spacer()
+            if vm.isExternal { ExternalQEMUBadge(program: vm.program) }
             HypervisorBadge(hypervisor: Hypervisor(vm), detail: vm.architecture)
         }
         .tag(vm.id)
@@ -65,6 +66,51 @@ struct QEMUSidebarRow: View {
     }
 }
 
+// MARK: - External QEMU
+
+/// Beside the hypervisor's badge, for a VM whose window vmctl can't manage
+struct ExternalQEMUBadge: View {
+    let program: QEMUProgram?
+
+    var body: some View {
+        Text("EXTERNAL")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundColor(.purple)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(Color.purple.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
+            .fixedSize()
+            .help("Runs with \(program?.path ?? "another QEMU"), which shows the VM itself")
+    }
+}
+
+/// Says what an external QEMU means for the VM
+private struct ExternalQEMUNote: View {
+    let program: QEMUProgram
+    let vncPort: Int?
+
+    private var consequence: String {
+        if program.hasCocoa {
+            return "It opens its own window, without vmctl's buttons, and closing that turns the VM off."
+        }
+        return "It can't open a window, so the VM is shown over VNC" + (vncPort.map { " on localhost:\($0)." } ?? ".")
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "arrow.up.forward.app")
+            Text("**External QEMU** \(program.version ?? "") at \(program.path). \(consequence)")
+                .textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 12))
+        .foregroundColor(.purple)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 8)
+        .background(Color.purple.opacity(0.08))
+    }
+}
+
 // MARK: - Detail
 
 struct QEMUDetailView: View {
@@ -76,7 +122,6 @@ struct QEMUDetailView: View {
     @State private var editCPUType = ""
     @State private var editingCustomCPU = false
     @State private var editTopology = ""
-    @State private var editDisplay = ""
     @State private var editGraphics = ""
     @State private var editGLDevice = ""
     @State private var options: QEMUChoices?
@@ -138,7 +183,6 @@ struct QEMUDetailView: View {
         editCPUType = vm.config.cpuType ?? ""
         editingCustomCPU = false
         editTopology = vm.config.cpuTopology ?? ""
-        editDisplay = vm.config.displayType ?? ""
         editGraphics = vm.config.graphicsDevice ?? ""
         editGLDevice = vm.config.gpu ?? ""
         editNets = savedNets
@@ -157,7 +201,7 @@ struct QEMUDetailView: View {
 
     /// Window settings apply: the next start opens a window, or the running
     /// VM has one.
-    private var showsWindow: Bool { vm.isRunning ? runningWithWindow : enableGUI }
+    private var showsWindow: Bool { vm.isRunning ? runningWithWindow : enableGUI && canShowWindow }
 
     private var vncDescription: String {
         guard let port = vm.config.vncPort else { return "VNC console" }
@@ -178,46 +222,20 @@ struct QEMUDetailView: View {
             && (vm.architecture == "x86_64" || vm.architecture == "aarch64")
     }
 
-    /// What shows the VM at its next start
-    private enum Console { case vmctlWindow, qemuWindow, vnc }
+    /// Whether the next start can open a window, rather than use VNC
+    private var canShowWindow: Bool { vm.program?.hasWindow ?? true }
 
-    private var usesOwnWindow: Bool { editDisplay.prefix { $0 != "," } == "vmctl" }
+    private var retina: Binding<Bool> {
+        Binding(get: { vm.config.usesRetina }, set: { on in Task { await qemu.setRetina(vm.name, on) } })
+    }
 
-    private var console: Binding<Console> {
-        Binding(get: { !enableGUI ? .vnc : usesOwnWindow ? .vmctlWindow : .qemuWindow },
-                set: { console in
-            enableGUI = console != .vnc
-            guard console != .vnc, (console == .vmctlWindow) != usesOwnWindow else { return }
-            let retina = displayOption("retina").map { ",retina=" + $0 } ?? ""
-            editDisplay = (console == .vmctlWindow ? "vmctl" : "cocoa,show-cursor=off") + retina
-            save { $0.displayType = editDisplay }
+    /// Only for QEMU's own window: vmctl's always shows the right pointer
+    private var showsCursor: Binding<Bool> {
+        Binding(get: { (vm.config.displayType ?? "").split(separator: ",").contains("show-cursor=on") },
+                set: { on in
+            save { $0.displayType = vm.config.displayType(setting: "show-cursor", to: on ? "on" : "off", kind: "cocoa") }
         })
     }
-
-    private var isCocoa: Bool {
-        editDisplay.isEmpty || editDisplay.hasPrefix("cocoa")
-    }
-
-    /// The value of one option in DISPLAY_TYPE (e.g. "show-cursor" in
-    /// cocoa,show-cursor=off), or nil when it isn't set.
-    private func displayOption(_ key: String) -> String? {
-        editDisplay.split(separator: ",").dropFirst()
-            .first { $0.hasPrefix(key + "=") }
-            .map { String($0.dropFirst(key.count + 1)) }
-    }
-
-    private func setDisplayOption(_ key: String, _ value: String) {
-        var parts = editDisplay.split(separator: ",").map(String.init)
-        if parts.isEmpty { parts = ["cocoa"] }
-        parts = [parts[0]] + parts.dropFirst().filter { !$0.hasPrefix(key + "=") } + [key + "=" + value]
-        editDisplay = parts.joined(separator: ",")
-        save { $0.displayType = editDisplay }
-    }
-
-    /// Retina is on unless retina=off, see QEMUConfig.usesRetina; the cursor
-    /// shows only with show-cursor=on.
-    private var retinaOn: Bool { displayOption("retina") != "off" }
-    private var cursorShown: Bool { displayOption("show-cursor") == "on" }
 
     private func loadOptions() async {
         guard let architecture = try? vm.config.architecture() else { return }
@@ -247,6 +265,11 @@ struct QEMUDetailView: View {
 
             Divider()
 
+            if vm.isExternal, let program = vm.program {
+                ExternalQEMUNote(program: program, vncPort: vm.config.vncPort)
+                Divider()
+            }
+
             ScrollView {
                 DetailColumns {
                     if vm.isRunning {
@@ -270,7 +293,7 @@ struct QEMUDetailView: View {
         }
         .onAppear { initFields() }
         .onChange(of: vm.name) { _ in hasInitialized = false; initFields(); preview = nil }
-        .task(id: vm.name) { await loadOptions() }
+        .task(id: vm.name + (vm.config.customBinary ?? "")) { await loadOptions() }
         .task(id: "\(vm.name)-\(vm.state)") { await previewLoop() }
         .alert(confirmSecureBoot == true ? "Turn on Secure Boot?" : "Turn off Secure Boot?",
                isPresented: Binding(get: { confirmSecureBoot != nil },
@@ -384,12 +407,45 @@ struct QEMUDetailView: View {
         }
     }
 
+    /// Which QEMU runs the VM: vmctl's own, unless the user chose another
+    private var programChoice: some View {
+        HStack(spacing: 8) {
+            Text(vm.config.customBinary ?? "Automatic")
+                .font(.system(size: 12))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(vm.program.map { "\($0.path), version \($0.version ?? "unknown")" } ?? "No QEMU found")
+            Button("Choose…") { chooseProgram() }
+            if vm.config.customBinary != nil {
+                Button("Reset") { save { $0.program = "" } }
+                    .help("Use vmctl's own QEMU")
+            }
+        }
+        .controlSize(.small)
+        .disabled(vm.isRunning || isBusy)
+    }
+
+    private func chooseProgram() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a QEMU program for this VM: qemu-system-\(vm.architecture)"
+        // Links stay links, so an upgrade of the package is used too
+        panel.resolvesAliases = false
+        panel.treatsFilePackagesAsDirectories = true
+        let folders = ["/opt/local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+        let current = vm.config.customBinary.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
+        panel.directoryURL = (current ?? folders.first { FileManager.default.fileExists(atPath: "\($0)/qemu-system-\(vm.architecture)") })
+            .map { URL(fileURLWithPath: $0) }
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        save { $0.program = file.path }
+    }
+
     private var instanceSection: some View {
         GroupBox("Instance") {
             VStack(alignment: .leading, spacing: 8) {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
                     GridRow { lbl("Name"); Text(vm.name) }
                     GridRow { lbl("Architecture"); Text(vm.architecture) }
+                    GridRow { lbl("QEMU"); programChoice }
                     GridRow {
                         lbl("Memory")
                         field($editMemory, width: 90, placeholder: "4G") {
@@ -482,19 +538,18 @@ struct QEMUDetailView: View {
                     GridRow {
                         lbl("Console")
                         if vm.isRunning {
-                            Text(vm.hasOwnWindow ? "Window" : runningWithWindow ? "QEMU's window" : vncDescription)
+                            Text(runningWithWindow ? (vm.isExternal ? "QEMU's own window" : "Window") : vncDescription)
                                 .font(.system(size: 12))
                         } else {
-                            Picker("", selection: console) {
-                                Text("Window").tag(Console.vmctlWindow)
-                                Text("QEMU's window").tag(Console.qemuWindow)
-                                Text("VNC").tag(Console.vnc)
+                            Picker("", selection: Binding(get: { enableGUI && canShowWindow }, set: { enableGUI = $0 })) {
+                                Text("Window").tag(true)
+                                Text("VNC").tag(false)
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
-                            .frame(width: 280)
-                            .help("How the next start shows the VM. Only the first keeps it running when "
-                                + "you close the window; it needs vmctl's own QEMU.")
+                            .frame(width: 160)
+                            .disabled(!canShowWindow)
+                            .help("How the next start shows the VM")
                             .onChange(of: enableGUI) { v in
                                 UserDefaults.standard.set(v, forKey: guiDefaultsKey)
                             }
@@ -512,20 +567,19 @@ struct QEMUDetailView: View {
                         GridRow {
                             lbl("Display")
                             HStack(spacing: 16) {
-                                if isCocoa || usesOwnWindow {
-                                    Toggle("Retina Mode", isOn: Binding(
-                                        get: { retinaOn },
-                                        set: { setDisplayOption("retina", $0 ? "on" : "off") }))
+                                if !vm.isExternal || vm.program?.hasRetina == true {
+                                    // vmctl's window can change it at any time
+                                    Toggle("Retina Mode", isOn: retina)
                                         .help("One guest pixel per screen pixel")
+                                        .disabled(vm.isRunning && vm.isExternal)
                                 }
-                                if !usesOwnWindow {
-                                    Toggle("Show Cursor", isOn: Binding(
-                                        get: { cursorShown },
-                                        set: { setDisplayOption("show-cursor", $0 ? "on" : "off") }))
+                                if vm.isExternal {
+                                    Toggle("Show Cursor", isOn: showsCursor)
+                                        .disabled(vm.isRunning)
                                 }
                             }
                             .toggleStyle(.checkbox)
-                            .disabled(vm.isRunning || isBusy)
+                            .disabled(isBusy)
                         }
                     }
                     GridRow {

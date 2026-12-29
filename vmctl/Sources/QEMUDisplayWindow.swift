@@ -10,22 +10,19 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
     private let name: String
     private let window: NSWindow
     private let view = QEMUDisplayView(frame: NSRect(x: 0, y: 0, width: 960, height: 600))
-    /// Shut the VM down (true) or turn it off
-    private let stop: (_ gently: Bool) -> Void
+    private unowned let qemu: QEMUManager
+    private var toolbar: VMWindowToolbar?
     private let onClose: () -> Void
 
     private var isShuttingDown = false
     /// From then on the window keeps its size, and the guest adapts
     private var userSizedWindow = false
     private var closed = false
-    private let retina: Bool
 
-    /// - retina: see QEMUConfig.usesRetina
-    init(name: String, socket: String, retina: Bool = true, stop: @escaping (Bool) -> Void, onClose: @escaping () -> Void) throws {
-        self.name = name
-        self.retina = retina
-        view.retina = retina
-        self.stop = stop
+    init(_ vm: QEMUVMEntry, socket: String, qemu: QEMUManager, onClose: @escaping () -> Void) throws {
+        name = vm.name
+        self.qemu = qemu
+        view.retina = vm.config.usesRetina
         self.onClose = onClose
         window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable],
                           backing: .buffered, defer: false)
@@ -37,13 +34,15 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
         window.contentMinSize = NSSize(width: 320, height: 200)
         window.collectionBehavior = .fullScreenPrimary
         window.delegate = self
+        toolbar = VMWindowToolbar(kind: "qemu", controls: controls(for: vm), window: window)
         window.center()
 
         view.onGuestResized = { [weak self] in self?.guestResized(to: $0) }
         view.onDisconnected = { [weak self] in self?.close() }
         view.onCaptureChanged = { [weak self] captured in
-            self?.window.subtitle = captured ? "Press Control-Option-G to release the mouse" : ""
+            self?.window.subtitle = captured ? "⌃⌥G frees the mouse" : ""
         }
+        view.onMouseModeChanged = { [weak self] in self?.toolbar?.offersCapture = !$0 }
         try view.connect(to: socket)
         show()
     }
@@ -62,11 +61,80 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
         onClose()
     }
 
+    // MARK: Buttons
+
+    private func controls(for vm: QEMUVMEntry) -> VMWindowControls {
+        let name = vm.name
+        let isOldMac = [.powerPC, .m68k].contains(QEMUArchitecture(rawValue: vm.architecture))
+        /// Do something with the VM, and show the result in the main window too
+        func change(_ action: @escaping (QEMUVM) throws -> Void) async throws {
+            try await QEMUManager.withVM(name, action)
+            await qemu.refresh()
+        }
+        return VMWindowControls(
+            vmName: name,
+            shutDown: { [weak self] in self?.shutDown() },
+            restart: { [weak self] in
+                try await change { try $0.reset() }
+                self?.isShuttingDown = false
+            },
+            turnOff: { try await change { try $0.turnOff() } },
+            keys: isOldMac ? KeyCombination.forOldMac : KeyCombination.forPC,
+            press: { [weak self] in await self?.view.press($0) },
+            drives: { [weak self] in self?.entry?.config.opticalDrives ?? [] },
+            cables: { [weak self] in self?.entry?.cables ?? [] },
+            changeDisc: { drive, path in
+                try await change { vm in
+                    if let path {
+                        _ = try vm.insertDisc(path, drive: drive, newDrive: false, boot: nil)
+                    } else {
+                        _ = try vm.ejectDisc(drive: drive)
+                    }
+                }
+            },
+            connect: { number, isConnected in try await change { try $0.setLink(ofNetwork: number, up: isConnected) } },
+            screenshot: { [weak self] in
+                guard let self else { throw VMCtlError.vmNotRunning(name) }
+                return try self.view.screenshot()
+            },
+            captureMouse: { [weak self] in
+                self?.show()
+                self?.view.captureMouse()
+            },
+            showActualSize: { [weak self] in self?.showActualSize() },
+            retina: .init(isOn: { [weak self] in self?.view.retina ?? true },
+                          set: { [weak self] isOn in
+                              guard let self else { return }
+                              Task { await self.qemu.setRetina(self.name, isOn) }
+                          }))
+    }
+
+    /// The VM as the app last saw it
+    private var entry: QEMUVMEntry? { qemu.vms.first { $0.name == name } }
+
+    private func shutDown() {
+        // The window stays: the guest may ask about unsaved work
+        isShuttingDown = true
+        Task { await qemu.stop(name) }
+    }
+
+    /// See QEMUConfig.usesRetina. The window follows at once.
+    func setRetina(_ isOn: Bool) {
+        view.retina = isOn
+        if !userSizedWindow { showActualSize() }
+    }
+
     // MARK: Size
+
+    /// As large as the guest's screen, also after the user changed that
+    private func showActualSize() {
+        userSizedWindow = false
+        if view.guestSize.width > 0 { guestResized(to: view.guestSize) }
+    }
 
     private func guestResized(to pixels: CGSize) {
         guard !userSizedWindow, !window.styleMask.contains(.fullScreen), let screen = window.screen else { return }
-        let scale = retina ? window.backingScaleFactor : 1
+        let scale = view.retina ? window.backingScaleFactor : 1
         var size = NSSize(width: pixels.width / scale, height: pixels.height / scale)
         let room = window.contentRect(forFrameRect: screen.visibleFrame).size
         let shrink = min(1, room.width / size.width, room.height / size.height)
@@ -81,6 +149,12 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidEndLiveResize(_ notification: Notification) { userSizedWindow = true }
+
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions
+                proposedOptions: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
+        .fullScreenVM
+    }
+
     func windowDidResignKey(_ notification: Notification) { view.lostFocus() }
 
     // MARK: Closing
@@ -93,11 +167,8 @@ final class QEMUDisplayWindow: NSObject, NSWindowDelegate {
             switch question.choices[index] {
             case .detach: self.close()
             case .cancel: break
-            case .turnOff: self.stop(false)
-            case .shutDown:
-                // The window stays: the guest may ask about unsaved work
-                self.isShuttingDown = true
-                self.stop(true)
+            case .turnOff: Task { await self.qemu.turnOff(self.name) }
+            case .shutDown: self.shutDown()
             }
         }
         return false

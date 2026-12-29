@@ -12,6 +12,10 @@ public protocol QEMUHost {
     func findProgram(_ name: String) -> String?
     /// Whether a QEMU program knows a type of device
     func qemuHasDevice(_ device: String, program: String) -> Bool
+    /// QEMU's names for the kinds of display a QEMU program has
+    func displays(of program: String) -> Set<String>
+    /// Whether a QEMU program takes this value for -display
+    func qemuAcceptsDisplay(_ display: String, program: String) -> Bool
     /// The device file for a disk of this computer
     func deviceFile(forDisk path: String) -> String
     /// macOS: the program that connects a VM to a network without root
@@ -63,6 +67,13 @@ public struct ThisComputer: QEMUHost {
         // machine creates itself
         let help = try? runProgram(program, ["-device", device + ",help"])
         return help?.contains("\(device) options:") ?? false
+    }
+
+    public func displays(of program: String) -> Set<String> { QEMUProgram.inspect(program).displays }
+
+    public func qemuAcceptsDisplay(_ display: String, program: String) -> Bool {
+        // It checks the first one, and then only prints the help for the second
+        (try? runProgram(program, ["-display", display, "-display", "help"])) != nil
     }
 
     public func deviceFile(forDisk path: String) -> String {

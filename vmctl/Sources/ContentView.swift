@@ -22,6 +22,10 @@ class VMManager: ObservableObject {
 
     /// Window delegates — must be retained for the lifetime of the window.
     private var windowDelegates: [String: VMWindowDelegate] = [:]
+    private var toolbars: [String: VMWindowToolbar] = [:]
+
+    /// The size of the screen that a VM was started with, if one was given
+    private var displaySizes: [String: CGSize] = [:]
 
     private let vmctl = VMCtl()
 
@@ -60,6 +64,9 @@ class VMManager: ObservableObject {
                     self?.closeDisplay(vmName)
                     Task { await self?.refresh() }
                 }
+            }
+            displaySizes[name] = displayWidth.flatMap { width in
+                displayHeight.map { CGSize(width: width, height: $0) }
             }
             if gui {
                 try? await Task.sleep(nanoseconds: 500_000_000)
@@ -146,6 +153,8 @@ class VMManager: ObservableObject {
         )
         window.title = name
         window.contentView = vmView
+        window.collectionBehavior = .fullScreenPrimary
+        toolbars[name] = VMWindowToolbar(kind: "vz", controls: controls(name, running, vmView), window: window)
         window.center()
         window.makeKeyAndOrderFront(nil)
 
@@ -156,6 +165,20 @@ class VMManager: ObservableObject {
         displayWindows[name] = window
     }
 
+    func displaySize(of name: String) -> CGSize? { displaySizes[name] }
+
+    /// Turn a VM off and start it again, with its window where it was.
+    /// Virtualization has no reset button.
+    func restart(_ name: String) async throws {
+        let frame = displayWindows[name]?.frame
+        let size = displaySizes[name]
+        try await vmctl.forceStop(name: name)
+        // It's cleared away a moment later, and its window is closed then
+        while VMCtl.runningVMs[name] != nil { try await Task.sleep(for: .milliseconds(100)) }
+        await start(name, gui: true, displayWidth: size.map { Int($0.width) }, displayHeight: size.map { Int($0.height) })
+        if let frame { displayWindows[name]?.setFrame(frame, display: true) }
+    }
+
     /// Hide the display window. The VZVirtualMachineView, its window, and
     /// the RunningVM all stay alive — the Virtualization framework's internal
     /// Metal/GPU pipeline cannot safely tolerate early deallocation or
@@ -163,6 +186,7 @@ class VMManager: ObservableObject {
     func closeDisplay(_ name: String) {
         guard let window = displayWindows.removeValue(forKey: name) else { return }
         windowDelegates.removeValue(forKey: name)
+        toolbars.removeValue(forKey: name)
         if window.styleMask.contains(.fullScreen) {
             window.toggleFullScreen(nil)
             // Give the fullscreen animation time to complete before hiding
@@ -186,6 +210,11 @@ class VMWindowDelegate: NSObject, NSWindowDelegate {
     init(vmName: String, manager: VMManager) {
         self.vmName = vmName
         self.manager = manager
+    }
+
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions
+                proposedOptions: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
+        .fullScreenVM
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

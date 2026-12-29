@@ -9,6 +9,8 @@ public struct QEMUSettings {
     public var cpuType: String?
     public var cpuTopology: String?
     public var memorySize: String?
+    /// A QEMU program to use instead of vmctl's
+    public var program: String?
 
     /// "efi" or "bios"
     public var firmwareType: String?
@@ -64,6 +66,14 @@ extension QEMUSettings {
         }
         if let usbVersion, !["1.1", "2.0", "3.0"].contains(usbVersion) {
             throw VMCtlError.configError("the USB version is 1.1, 2.0 or 3.0, not \(usbVersion)")
+        }
+        if let program, !program.isEmpty {
+            guard program.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: program) else {
+                throw VMCtlError.configError("there is no program \(program) (give its full path)")
+            }
+            guard QEMUProgram.inspect(program).version != nil else {
+                throw VMCtlError.configError("\(program) isn't a QEMU that runs VMs (qemu-system-…)")
+            }
         }
         try opticalDrives?.checkAll()
         try networks?.forEach { try $0.check() }
@@ -174,6 +184,7 @@ extension QEMUSettings {
             (.cpuType, cpuType),
             (.cpuTopology, cpuTopology),
             (.memorySize, memorySize),
+            (.customBinary, program),
             (.firmwareType, firmwareType),
             (.customFirmwarePath, customFirmwarePath),
             (.clock, clock),

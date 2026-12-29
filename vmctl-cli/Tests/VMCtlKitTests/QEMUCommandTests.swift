@@ -20,6 +20,13 @@ private struct FakeComputer: QEMUHost {
     var bundledFirmware: String? { bundle.map { $0 + "/share/qemu" } }
     func isBundled(_ program: String) -> Bool { bundle.map { program.hasPrefix($0) } ?? false }
     var bridges: [String: String] = [:]
+    /// What the QEMU can show VMs with; MacPorts' has the first few
+    var displays: Set<String> = ["none", "cocoa", "sdl"]
+    var knowsRetina = true
+    func displays(of program: String) -> Set<String> { displays }
+    func qemuAcceptsDisplay(_ display: String, program: String) -> Bool {
+        knowsRetina || !display.contains("retina=")
+    }
 
     func fileExists(_ path: String) -> Bool { files.contains(path) }
     func findProgram(_ name: String) -> String? { (bundle ?? "/opt/local") + "/bin/" + name }
@@ -218,37 +225,87 @@ final class QEMUCommandTests: XCTestCase {
         XCTAssertEqual(overVNC.warnings.count, 1)
     }
 
-    func testOwnWindowGetsASocket() throws {
-        let display = values("-display", in: try command("DISPLAY_TYPE: vmctl\nGRAPHICS_DRIVER: virtio-vga-gl",
-                                                         window: true))
-        XCTAssertEqual(display.count, 1)
-        XCTAssertTrue(display[0].hasPrefix("vmctl,socket=/"), display[0])
-        XCTAssertTrue(display[0].hasSuffix("/display.sock,gl=es"), display[0])
+    /// A QEMU with vmctl's display always gives its screen to vmctl's window
+    func testOwnWindow() throws {
+        let computer = FakeComputer(displays: ["none", "cocoa", "vmctl"])
+        for setting in ["", "DISPLAY_TYPE: vmctl", "DISPLAY_TYPE: vmctl,retina=off", "DISPLAY_TYPE: sdl,window-close=off",
+                        "DISPLAY_TYPE: cocoa,show-cursor=off,retina=off"] {
+            let command = try command(setting + "\nGRAPHICS_DRIVER: virtio-vga-gl", window: true, on: computer)
+            let display = values("-display", in: command)
+            XCTAssertEqual(display.count, 1)
+            XCTAssertTrue(display[0].hasPrefix("vmctl,socket=/"), display[0])
+            XCTAssertTrue(display[0].hasSuffix("/display.sock,gl=es"), display[0])
+            XCTAssertEqual(command.warnings, [])
+        }
+        XCTAssertEqual(values("-display", in: try command("VNC_PORT: 5", on: computer)), ["vnc=:5"])
+        XCTAssertEqual(values("-display", in: try command("DISPLAY_TYPE: egl-headless", window: true, on: computer)),
+                       ["egl-headless"])
     }
 
-    func testBundledQEMUBringsItsOwnFirmwareAndHasNoSDL() throws {
+    /// Any other QEMU shows a VM itself, or over VNC if it can't
+    func testExternalQEMU() throws {
+        var computer = FakeComputer()
+        func display(_ setting: String) throws -> [String] {
+            values("-display", in: try command(setting + "\nVNC_PORT: 5", window: true, on: computer))
+        }
+        XCTAssertEqual(try display("DISPLAY_TYPE: vmctl,retina=off"), ["cocoa,show-cursor=off,retina=off"])
+        XCTAssertEqual(try display("DISPLAY_TYPE: sdl,window-close=off"), ["cocoa,show-cursor=off"])
+        XCTAssertEqual(try display("DISPLAY_TYPE: cocoa,show-cursor=on,retina=off"),
+                       ["cocoa,show-cursor=on,retina=off"])
+        computer.knowsRetina = false
+        XCTAssertEqual(try display("DISPLAY_TYPE: cocoa,show-cursor=on,retina=off"), ["cocoa,show-cursor=on"])
+
+        XCTAssertEqual(try display("DISPLAY_TYPE: vmctl,retina=off"), ["cocoa,show-cursor=off"])
+
+        computer.displays = ["none", "gtk"]
+        let overVNC = try command("DISPLAY_TYPE: vmctl\nVNC_PORT: 5", window: true, on: computer)
+        XCTAssertEqual(values("-display", in: overVNC), ["vnc=:5"])
+        XCTAssertEqual(overVNC.warnings.count, 1)
+        XCTAssertTrue(overVNC.warnings[0].contains("localhost:5905"), overVNC.warnings[0])
+    }
+
+    func testChangingADisplayOption() throws {
+        func changed(_ display: String, _ option: String, kind: String? = nil) throws -> String {
+            let config = try YAMLDecoder().decode(QEMUConfig.self, from: "UUID: 1234\n" + display)
+            return config.displayType(setting: option, to: "on", kind: kind)
+        }
+        XCTAssertEqual(try changed("", "retina"), "vmctl,retina=on")
+        XCTAssertEqual(try changed("DISPLAY_TYPE: cocoa,retina=off,show-cursor=off", "retina"),
+                       "cocoa,show-cursor=off,retina=on")
+        XCTAssertEqual(try changed("DISPLAY_TYPE: vmctl,retina=off", "show-cursor", kind: "cocoa"),
+                       "cocoa,retina=off,show-cursor=on")
+    }
+
+    func testLinuxKeepsItsDisplay() throws {
+        let computer = FakeComputer(isMac: false)
+        XCTAssertEqual(values("-display", in: try command("", window: true, on: computer)), ["gtk,show-cursor=off"])
+        XCTAssertEqual(values("-display", in: try command("DISPLAY_TYPE: sdl", window: true, on: computer)), ["sdl"])
+    }
+
+    func testBundledQEMUBringsItsOwnFirmware() throws {
         var computer = FakeComputer()
         computer.bundle = "/Applications/vmctl.app/Contents/Resources/qemu"
         computer.files.insert(computer.bundle! + "/share/qemu/edk2-x86_64-code.fd")
-        let settings = "FIRMWARE_TYPE: efi\nDISPLAY_TYPE: sdl\nGRAPHICS_DRIVER: virtio-vga-gl"
-        let command = try command(settings, window: true, on: computer)
+        let command = try command("FIRMWARE_TYPE: efi", on: computer)
         XCTAssertEqual(command.program, computer.bundle! + "/bin/qemu-system-x86_64")
         XCTAssertTrue(command.arguments.contains { $0.contains(computer.bundle! + "/share/qemu/edk2-x86_64-code.fd") })
-        XCTAssertEqual(values("-display", in: command), ["cocoa,show-cursor=off,gl=es"])
-        XCTAssertEqual(command.warnings.count, 1)
-        // One of its own choice stays
-        let other = try self.command(settings + "\nQEMU_CUSTOM_BINARY: /opt/local/bin/qemu-system-x86_64",
-                                     window: true, on: computer)
+        let other = try self.command("QEMU_CUSTOM_BINARY: /opt/local/bin/qemu-system-x86_64", on: computer)
         XCTAssertEqual(other.program, "/opt/local/bin/qemu-system-x86_64")
-        XCTAssertEqual(values("-display", in: other), ["sdl,gl=es"])
     }
 
-    func testRetinaIsForVmctlsWindowOnly() throws {
-        let display = values("-display", in: try command("DISPLAY_TYPE: vmctl,retina=off", window: true))
-        XCTAssertFalse(display[0].contains("retina"), display[0])
-        XCTAssertEqual(values("-display", in: try command("DISPLAY_TYPE: cocoa,retina=off", window: true)),
-                       ["cocoa,retina=off"])
-        for (display, retina) in [("vmctl", true), ("vmctl,retina=on", true), ("vmctl,retina=off", false)] {
+    func testReadingWhatAQEMUCanDo() {
+        XCTAssertEqual(QEMUProgram.version(in: "QEMU emulator version 10.0.12\nCopyright (c)"), "10.0.12")
+        XCTAssertNil(QEMUProgram.version(in: "qemu-img version 10.0.12"))
+        let help = "Available display backend types:\nnone\ncocoa\nvmctl\n\nSome display backends support suboptions"
+        XCTAssertEqual(QEMUProgram.displays(inHelp: help), ["none", "cocoa", "vmctl"])
+        XCTAssertEqual(QEMUProgram.displays(inHelp: "something else"), [])
+        XCTAssertTrue(QEMUProgram(path: "/q", version: nil, displays: ["cocoa"]).isExternal)
+        XCTAssertFalse(QEMUProgram(path: "/q", version: nil, displays: ["cocoa", "vmctl"]).isExternal)
+    }
+
+    func testRetina() throws {
+        for (display, retina) in [("vmctl", true), ("vmctl,retina=on", true), ("vmctl,retina=off", false),
+                                  ("cocoa,show-cursor=off,retina=off", false)] {
             let config = try YAMLDecoder().decode(QEMUConfig.self, from: "UUID: 1234\nDISPLAY_TYPE: \(display)")
             XCTAssertEqual(config.usesRetina, retina, display)
         }

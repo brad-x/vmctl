@@ -51,7 +51,7 @@ public struct QEMUCommandBuilder {
         bootOrder = QEMUBootOrder(for: config, architecture: architecture, in: directory)
 
         let programName = "qemu-system-\(architecture.rawValue)"
-        guard let program = config.customBinary ?? host.findProgram(programName) else {
+        guard let program = config.programPath(on: host) else {
             throw VMCtlError.configError("\(programName) not found: install QEMU, or add it to the PATH")
         }
         self.program = program

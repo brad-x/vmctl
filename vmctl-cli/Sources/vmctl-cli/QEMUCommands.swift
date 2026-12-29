@@ -105,10 +105,19 @@ func startQEMUVM(_ vm: QEMUVM, window: Bool, inBackground: Bool) throws {
         let vmctl = URL(fileURLWithPath: resolveExecutablePath())
         let pid = try vm.startInBackground(window: window, vmctl: vmctl)
         print("\(vm.name) started (PID \(pid))")
-        if !window, let port = vm.config.vncPort { print("  VNC: localhost:\(port)") }
+        if !window || !hasWindow(vm), let port = vm.config.vncPort { print("  VNC: localhost:\(port)") }
     } else {
         try runInThisProcess(vm, window: window)
     }
+}
+
+/// Some QEMUs on a Mac can't open a window, and use VNC
+private func hasWindow(_ vm: QEMUVM) -> Bool {
+    #if os(macOS)
+    return vm.program?.hasWindow ?? true
+    #else
+    return true
+    #endif
 }
 
 private func runInThisProcess(_ vm: QEMUVM, window: Bool) throws {

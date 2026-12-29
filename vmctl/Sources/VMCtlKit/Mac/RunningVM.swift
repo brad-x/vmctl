@@ -36,6 +36,9 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     /// The discs in the running VM, by drive number (-1: `start --iso`)
     var discs: [Int: any VZUSBDevice] = [:]
 
+    /// What was connected to the network devices whose cable is out
+    private var unplugged: [Int: VZNetworkDeviceAttachment] = [:]
+
     /// A Docker host's docker.sock relay
     public var dockerRelay: DockerRelay?
 
@@ -187,6 +190,30 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
         _ = msg.withCString { cstr in
             write(fd, cstr, strlen(cstr))
         }
+    }
+
+    // MARK: Network cables
+
+    /// - number: the network's place in the VM's settings, from 0
+    @MainActor
+    public func isConnected(network number: Int) -> Bool { unplugged[number] == nil }
+
+    /// Plug a network's cable in or out. This isn't saved: after the next
+    /// start all are connected.
+    @MainActor
+    public func setLink(ofNetwork number: Int, up: Bool) throws {
+        guard machine.networkDevices.indices.contains(number) else {
+            throw VMCtlError.configError("\(name) has no network \(number)")
+        }
+        let device = machine.networkDevices[number]
+        if up, let attachment = unplugged[number] {
+            device.attachment = attachment
+            unplugged[number] = nil
+        } else if !up, let attachment = device.attachment {
+            unplugged[number] = attachment
+            device.attachment = nil
+        }
+        log("Network \(number): \(up ? "connected" : "disconnected")")
     }
 
     // MARK: Stop

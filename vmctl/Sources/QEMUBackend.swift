@@ -11,11 +11,14 @@ struct QEMUVMEntry: Identifiable, Equatable {
     let state: QEMUVM.State
     /// The numbers of the network interfaces whose cable is out
     let disconnectedNetworks: [Int]
+    /// The QEMU that runs it, or will; nil if there is none
+    let program: QEMUProgram?
 
     init(_ vm: QEMUVM) {
         self.vm = vm
         state = vm.state
         disconnectedNetworks = vm.disconnectedNetworks
+        program = vm.program
     }
 
     /// Its path below ~/.vmctl: "Classic/MacOS 9"
@@ -49,6 +52,17 @@ struct QEMUVMEntry: Identifiable, Equatable {
 
     /// Whether it was started for a window of vmctl's own, open or not
     var hasOwnWindow: Bool { vm.displaySocket != nil }
+
+    /// Whether a QEMU runs it that shows it in its own way, so that vmctl
+    /// can't manage the window
+    var isExternal: Bool { !hasOwnWindow && program?.isExternal == true }
+
+    var cables: [VMWindowControls.Cable] {
+        (config.networks ?? []).enumerated().filter { $0.element.mode != "none" }.map { number, network in
+            let place = network.mode == "bridged" ? "Bridged to \(network.bridge ?? "?")" : "Shared, \(network.subnet ?? "?")"
+            return .init(number: number, name: place, isConnected: !disconnectedNetworks.contains(number))
+        }
+    }
 
     /// QEMU's name for it, also one that vmctl can't run
     var architecture: String { config.architectureName ?? QEMUArchitecture.x86.rawValue }
@@ -185,19 +199,31 @@ class QEMUManager: ObservableObject {
         if let window = windows[vm.name] {
             window.show()
         } else if let socket = vm.vm.displaySocket {
-            openWindow(vm.name, socket: socket, retina: vm.config.usesRetina)
+            openWindow(vm, socket: socket)
         } else if let pid = vm.pid, let app = NSRunningApplication(processIdentifier: pid_t(pid)) {
             app.activate()
+        } else if let port = vm.config.vncPort {
+            lastError = "\(vm.name) has no window: it is shown over VNC, on localhost:\(port)"
         } else {
             lastError = "\(vm.name) has no window: start it with one to get it"
         }
     }
 
-    private func openWindow(_ name: String, socket: String, retina: Bool) {
+    /// Show each pixel of the guest as one of a Retina screen, or not: from
+    /// now on, and in the VM's window if it's open.
+    func setRetina(_ name: String, _ isOn: Bool) async {
+        let worked = await perform(name) { vm in
+            var settings = QEMUSettings()
+            settings.displayType = vm.config.displayType(setting: "retina", to: isOn ? "on" : "off")
+            try vm.change(settings, evenIfRunning: true) { _ in }
+        }
+        if worked { windows[name]?.setRetina(isOn) }
+    }
+
+    private func openWindow(_ vm: QEMUVMEntry, socket: String) {
+        let name = vm.name
         do {
-            windows[name] = try QEMUDisplayWindow(name: name, socket: socket, retina: retina, stop: { [weak self] gently in
-                Task { if gently { await self?.stop(name) } else { await self?.turnOff(name) } }
-            }, onClose: { [weak self] in
+            windows[name] = try QEMUDisplayWindow(vm, socket: socket, qemu: self, onClose: { [weak self] in
                 self?.windows[name] = nil
                 Task { await self?.refresh() }
             })
