@@ -560,10 +560,8 @@ extension VMCtl {
         clearState(paths.state)
         Self.runningVMs.removeValue(forKey: name)
 
-        // Usually done already: a docker command that starts it can find it undone
-        try await Task.detached {
-            try self.prepareDockerSystem(name: name) { print("[vmctl] \($0)"); fflush(stdout) }
-        }.value
+        // Usually done already, unless its settings changed since the last start
+        try await Task.detached { try self.prepareDockerSystem(name: name) }.value
 
         let cfg = try loadConfig(paths.config)
         let vmCfg = cfg.vm

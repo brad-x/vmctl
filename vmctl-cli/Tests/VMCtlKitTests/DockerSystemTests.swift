@@ -48,25 +48,5 @@ final class DockerSystemTests: XCTestCase {
         XCTAssertNotEqual(try setup.ignition(),
                           try DockerSetup(hostName: "docker", homeFolder: nil, hasRosetta: true).ignition())
     }
-
-    /// Hosts made by vmctl 0.4 and older
-    func testReadsOldSettings() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent("vm.yaml")
-        try """
-            vm: {name: Docker, cpus: 4, memory_mb: 4096, disk: data.img, efi_store: '', os: docker}
-            networks: []
-            docker: {alpine: 3.25.1, branch: v3.25, share_home: true, idle_minutes: 5}
-            """.write(to: file, atomically: true, encoding: .utf8)
-        var cfg = try VMCtl().loadConfig(file)
-        XCTAssertEqual(cfg.docker?.alpine, "3.25.1")
-        XCTAssertEqual(cfg.docker?.idleMinutes, 5)
-        cfg.docker?.alpine = nil
-        cfg.docker?.branch = nil
-        try VMCtl().saveConfig(cfg, to: file)
-        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("alpine"))
-    }
 }
 #endif

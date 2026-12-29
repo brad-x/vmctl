@@ -1,12 +1,24 @@
 import CryptoKit
 import Foundation
 
+/// How far the making of a Docker host is
+public struct DockerProgress: Equatable, Sendable {
+    public let text: String
+    /// 0 to 1; nil if it can't be told
+    public let fraction: Double?
+
+    init(_ text: String, fraction: Double? = nil) {
+        self.text = text
+        self.fraction = fraction
+    }
+}
+
 /// Fedora CoreOS as Fedora makes it for Apple's hypervisor.
 ///
-/// The newest image is downloaded when a system disk has to be made, and kept
-/// in ~/.vmctl/.coreos for the next time. Systems made from it update
-/// themselves, so it doesn't have to be the newest later on.
-struct CoreOSImage {
+/// The newest image is downloaded for a new Docker host, and kept in
+/// ~/.vmctl/.coreos in case the system disk has to be made again. Systems made
+/// from it update themselves, so it doesn't have to be the newest then.
+public struct CoreOSImage {
     /// "45.20261201.3.2"
     let release: String
     let location: String
@@ -15,7 +27,7 @@ struct CoreOSImage {
 
     static let list = "https://builds.coreos.fedoraproject.org/streams/stable.json"
     static var folder: URL { VMCtl.vmctlHome.appendingPathComponent(".coreos") }
-    /// An older one is replaced by a new download when it's needed again
+    /// An older one isn't used for a new Docker host
     static let maximumAge: TimeInterval = 90 * 24 * 3600
 
     static var architecture: String {
@@ -44,43 +56,64 @@ struct CoreOSImage {
         sha256 = file.sha256
     }
 
-    /// A disk image to copy: the one there is, or a new one.
-    static func current(progress: (String) -> Void) throws -> URL {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let existing = (try FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: [.creationDateKey])).filter { $0.pathExtension == "raw" }
-        func age(_ file: URL) -> TimeInterval {
-            let made = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate
-            return Date().timeIntervalSince(made ?? .distantPast)
-        }
-        if let recent = existing.first(where: { age($0) < maximumAge }) { return recent }
+    /// The disk images that are here, usually one
+    private static var existing: [URL] {
+        let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])
+        return (files ?? []).filter { $0.pathExtension == "raw" }
+    }
 
-        do {
-            progress("Looking up the newest Fedora CoreOS…")
-            let image = try CoreOSImage(list: Download.data(from: list))
-            let file = try image.download(progress: progress)
+    private static func isRecent(_ image: URL) -> Bool {
+        let made = try? image.resourceValues(forKeys: [.creationDateKey]).creationDate
+        return Date().timeIntervalSince(made ?? .distantPast) < maximumAge
+    }
+
+    /// Whether a new Docker host needs the download, to tell the user before
+    public static var needsDownload: Bool { !existing.contains(where: isRecent) }
+    public static let downloadSize = "about 1 GB"
+
+    /// A disk image to copy
+    static func get(newest: Bool, progress: (DockerProgress) -> Void) throws -> URL {
+        let existing = existing
+        if let image = existing.first(where: { !newest || isRecent($0) }) { return image }
+        progress(.init("Looking up the newest Fedora CoreOS…"))
+        return try oneAtATime("download.lock") {
+            // Somebody else may have downloaded it while we waited
+            if let image = Self.existing.first(where: isRecent) { return image }
+            let file = try CoreOSImage(list: Download.data(from: list)).download(progress: progress)
             for old in existing where old != file { try? FileManager.default.removeItem(at: old) }
             return file
-        } catch {
-            // No connection, for example: an old one will do
-            guard let old = existing.first else { throw error }
-            progress("Using the older Fedora CoreOS that is here: \(error.localizedDescription)")
-            return old
         }
     }
 
-    private func download(progress: (String) -> Void) throws -> URL {
+    /// Wait until no other vmctl does this, then do it.
+    static func oneAtATime<Result>(_ lock: String, _ work: () throws -> Result) throws -> Result {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let path = folder.appendingPathComponent(lock).path
+        let descriptor = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw VMCtlError.configError("cannot open \(path)") }
+        defer { close(descriptor) }         // this unlocks it as well
+        flock(descriptor, LOCK_EX)
+        return try work()
+    }
+
+    private func download(progress: (DockerProgress) -> Void) throws -> URL {
         let compressed = Self.folder.appendingPathComponent("\(release).raw.gz")
         let unpacked = Self.folder.appendingPathComponent("\(release).unpacking")
         let file = Self.folder.appendingPathComponent("\(release).raw")
-        try Download.file(from: location, to: compressed) { percent in
-            progress("Downloading Fedora CoreOS: \(percent) %")
+        // What is left of a cancelled download of another release
+        let files = try FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)
+        for file in files where file.pathExtension == "gz" && file.lastPathComponent != compressed.lastPathComponent {
+            try? FileManager.default.removeItem(at: file)
+        }
+        try Download.file(from: location, to: compressed) { done, size in
+            let megabytes = "\(done / 1_000_000) of \(size / 1_000_000) MB"
+            progress(.init("Downloading Fedora CoreOS: \(megabytes)", fraction: Double(done) / Double(size)))
         }
         defer {
             try? FileManager.default.removeItem(at: compressed)
             try? FileManager.default.removeItem(at: unpacked)
         }
-        progress("Checking and unpacking Fedora CoreOS…")
+        progress(.init("Checking and unpacking Fedora CoreOS…"))
         guard try Self.checksum(of: compressed) == sha256 else {
             throw VMCtlError.configError("The download of Fedora CoreOS is damaged: try again")
         }
@@ -134,23 +167,33 @@ enum Download {
         return data
     }
 
-    static func file(from url: String, to file: URL, progress: (_ percent: Int) -> Void) throws {
+    /// It stops when the task is cancelled. What there is by then stays, to
+    /// continue the next time.
+    static func file(from url: String, to file: URL, progress: (_ done: Int64, _ size: Int64) -> Void) throws {
         let size = try expectedSize(of: url)
-        let curl = Process()
-        curl.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-        curl.arguments = ["--fail", "--silent", "--location", "--retry", "5", "--continue-at", "-",
-                          "--output", file.path, url]
-        try curl.run()
-        var last = -1
-        while curl.isRunning {
-            let done = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
-            let percent = size > 0 ? Int(done * 100 / size) : 0
-            if percent != last { progress(percent) }
-            last = percent
-            Thread.sleep(forTimeInterval: 0.5)
+        guard size > 0 else { throw VMCtlError.configError("Cannot download \(url)") }
+        let output = try FileHandle.appending(to: file.path)
+        defer { try? output.close() }
+        var done = Int64(try output.offset())
+        // A connection may break: go on where it was
+        for _ in 1...5 where done < size {
+            // curl writes to us rather than to the file, so that it ends with us
+            let curl = Process(), pipe = Pipe()
+            curl.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+            curl.arguments = ["--fail", "--silent", "--location", "--speed-limit", "1", "--speed-time", "30",
+                              "--continue-at", String(done), url]
+            curl.standardOutput = pipe
+            try curl.run()
+            defer { curl.end() }
+            while let data = try pipe.fileHandleForReading.read(upToCount: 1 << 20), !data.isEmpty {
+                try Task.checkCancellation()
+                try output.write(contentsOf: data)
+                done += Int64(data.count)
+                progress(min(done, size), size)
+            }
         }
-        guard curl.terminationStatus == 0 else {
-            throw VMCtlError.configError("Cannot download \(url) (curl \(curl.terminationStatus)): try again to continue")
+        guard done >= size else {
+            throw VMCtlError.configError("The download of \(url) broke off: try again to continue")
         }
     }
 

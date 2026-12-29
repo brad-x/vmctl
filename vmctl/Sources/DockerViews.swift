@@ -19,7 +19,10 @@ struct CreateDockerView: View {
     @State private var memoryGB = String(min(4, max(1, hostMemoryGB / 2)))
     @State private var diskGB = "64"
     @State private var shareHome = true
-    @State private var progress: String?
+    @State private var progress: DockerProgress?
+    @State private var creation: Task<Void, Never>?
+    /// Asked once: it looks at files
+    @State private var needsDownload = CoreOSImage.needsDownload
     @State private var errorMessage: String?
 
     private var isValid: Bool {
@@ -65,14 +68,6 @@ struct CreateDockerView: View {
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
-                if let progress {
-                    Section {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text(progress).font(.system(size: 12))
-                        }
-                    }
-                }
                 if let err = errorMessage {
                     Section {
                         Label(err, systemImage: "exclamationmark.triangle.fill")
@@ -87,11 +82,27 @@ struct CreateDockerView: View {
 
             Divider()
 
+            // Outside of the form, where it can't be scrolled away
+            if let progress {
+                DockerProgressView(progress: progress)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .top])
+            } else {
+                Label(systemNote, systemImage: needsDownload ? "arrow.down.circle" : "info.circle")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .top])
+            }
+
             HStack {
                 if let onBack { Button("Back", action: onBack).disabled(progress != nil) }
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(progress != nil)
+                Button("Cancel") {
+                    // A download stops, and continues there the next time
+                    creation?.cancel()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Create") { create() }
                     .keyboardShortcut(.defaultAction)
@@ -99,7 +110,14 @@ struct CreateDockerView: View {
             }
             .padding()
         }
-        .frame(width: 440, height: 500)
+        .frame(width: 440, height: 550)
+    }
+
+    private var systemNote: String {
+        let start = needsDownload
+            ? "This downloads Fedora CoreOS, the system that runs Docker (\(CoreOSImage.downloadSize))."
+            : "Docker runs on Fedora CoreOS."
+        return start + " It keeps itself up to date afterwards."
     }
 
     private func numberRow(_ label: String, _ value: Binding<String>, unit: String) -> some View {
@@ -119,14 +137,14 @@ struct CreateDockerView: View {
 
     private func create() {
         errorMessage = nil
-        progress = "Starting…"
+        progress = DockerProgress("Starting…")
         let (n, f, c, m, d, share) = (name.trimmingCharacters(in: .whitespaces), folder,
                                       Int(cpus) ?? 4, memoryGB + "G", diskGB + "G", shareHome)
-        Task.detached {
+        creation = Task.detached {
             do {
                 try VMCtl().createDocker(name: n, cpus: c, memory: m, disk: d, folder: f,
-                                         shareHome: share) { msg in
-                    Task { @MainActor in progress = msg }
+                                         shareHome: share) { step in
+                    Task { @MainActor in progress = step }
                 }
                 await MainActor.run {
                     Task {
@@ -244,7 +262,17 @@ struct DockerSettingsSection: View {
                 }
                 GridRow {
                     lbl("System")
-                    Text(manager.dockerProgress ?? "Fedora CoreOS")
+                    if let progress = manager.dockerProgress {
+                        DockerProgressView(progress: progress)
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Fedora CoreOS")
+                            Text("Updates itself now and then, for the next start.")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
                 if vm.isRunning {
                     GridRow {
@@ -303,5 +331,27 @@ struct DockerSettingsSection: View {
             .font(.system(size: 12, weight: .medium))
             .foregroundColor(.secondary)
             .frame(width: 70, alignment: .trailing)
+    }
+}
+
+/// A bar while something is downloaded, else a wheel
+private struct DockerProgressView: View {
+    let progress: DockerProgress
+
+    var body: some View {
+        if let fraction = progress.fraction {
+            VStack(alignment: .leading, spacing: 4) {
+                ProgressView(value: fraction)
+                Text(progress.text)
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundColor(.secondary)
+            }
+        } else {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(progress.text).font(.system(size: 12))
+            }
+        }
     }
 }

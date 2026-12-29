@@ -155,10 +155,6 @@ public struct VMEntry: Codable, Identifiable {
 
 /// The docker: section of a Docker host's vm.yaml.
 public struct DockerSettings: Codable {
-    /// The Alpine release that vmctl 0.4 and older used as the system. Hosts
-    /// that still have it get the new system at their next start.
-    var alpine: String?
-    var branch: String?
     /// Mount the user's home folder at the same path in the guest
     public var share_home: Bool
     /// Minutes without docker connections or running containers after
