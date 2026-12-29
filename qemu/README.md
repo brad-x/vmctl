@@ -27,6 +27,8 @@ Our changes to QEMU are in a repository of their own, [brad/qemu](https://git.br
 
 Change its line in `sources.list`. `libraries.sh` then builds that one again. If others depend on it, name them too: `./libraries.sh arm64 glib libslirp`. For QEMU, its patch or the engine, also remove `.work/qemu`, `.work/arm64/engine` and `.work/*/build/qemu`.
 
+A new version of QEMU often has new UEFI firmware. `firmware/build.sh` then builds our own variant of it, for Secure Boot on Intel Macs, from the source in QEMU's archive.
+
 To try a change to QEMU before it's released: `QEMU_SOURCE=~/qemu ./build.sh arm64`, with a checkout of brad/qemu, and `HVDBT_ENGINE` for one of the engine.
 
 ## The licences
