@@ -147,18 +147,18 @@ public struct VMEntry: Codable, Identifiable {
 
 /// The docker: section of a Docker host's vm.yaml.
 public struct DockerSettings: Codable {
-    /// Alpine release of the boot files in use ("3.25.0")
-    public var alpine: String
-    /// Its branch, which the guest's repositories follow ("v3.25")
-    public var branch: String
+    /// The Alpine release that vmctl 0.4 and older used as the system. Hosts
+    /// that still have it get the new system at their next start.
+    var alpine: String?
+    var branch: String?
     /// Mount the user's home folder at the same path in the guest
     public var share_home: Bool
     /// Minutes without docker connections or running containers after
     /// which a VM started on demand shuts down (0: never; unset: 15)
     public var idle_minutes: Int?
 
-    public init(alpine: String, branch: String, share_home: Bool, idle_minutes: Int? = nil) {
-        self.alpine = alpine; self.branch = branch; self.share_home = share_home
+    public init(share_home: Bool, idle_minutes: Int? = nil) {
+        self.share_home = share_home
         self.idle_minutes = idle_minutes
     }
 

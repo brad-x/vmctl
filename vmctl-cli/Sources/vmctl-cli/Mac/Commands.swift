@@ -112,7 +112,7 @@ struct VirtualizationStart {
         var failure: Error?
         let done = DispatchSemaphore(value: 0)
         Task { @MainActor in
-            do { try await VMCtl().startDocker(name: vmName) } catch { failure = error }
+            do { try await VMCtl().startDocker(name: vmName) { print($0) } } catch { failure = error }
             done.signal()
         }
         while done.wait(timeout: .now()) == .timedOut {
@@ -406,7 +406,7 @@ struct VirtualizationCreateOptions: ParsableArguments {
     @Option(help: "Restore image (.ipsw) for --macos (default: the newest one this Mac supports, downloaded to ~/.vmctl/.ipsw)")
     var ipsw: String?
 
-    @Flag(help: "Create a Docker host: Alpine Linux running dockerd, reached through <vm dir>/docker.sock (--disk is its data disk)")
+    @Flag(help: "Create a Docker host: Fedora CoreOS running dockerd, reached through <vm dir>/docker.sock (--disk is its data disk)")
     var docker = false
 
     @Flag(help: "With --docker: don't share your home folder into the guest (it's mounted at the same path by default)")

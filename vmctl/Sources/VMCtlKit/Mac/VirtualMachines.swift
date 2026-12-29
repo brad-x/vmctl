@@ -558,6 +558,11 @@ extension VMCtl {
         clearState(paths.state)
         Self.runningVMs.removeValue(forKey: name)
 
+        // Usually done already: a docker command that starts it can find it undone
+        try await Task.detached {
+            try self.prepareDockerSystem(name: name) { print("[vmctl] \($0)"); fflush(stdout) }
+        }.value
+
         let cfg = try loadConfig(paths.config)
         let vmCfg = cfg.vm
 
@@ -656,7 +661,7 @@ extension VMCtl {
                 vmCfg: vmCfg, docker: docker, vmDir: dir, diskURL: diskURL,
                 networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
                 sharedFolders: cfg.shared_folders ?? [],
-                workDir: URL(fileURLWithPath: tmpDir), logFH: logFH)
+                logFH: logFH)
         } else if vmCfg.isMacOS {
             #if arch(arm64)
             vzConfig = try buildMacConfiguration(
@@ -723,7 +728,12 @@ extension VMCtl {
             } catch {
                 log("Docker socket: \(error.localizedDescription)")
             }
-            running.shutdownVsockPort = Self.shutdownVsockPort
+            if let setup = try? Data(contentsOf: DockerSystem(vmDirectory: dir).setupFile),
+               let device = machine.socketDevices.first as? VZVirtioSocketDevice {
+                let server = IgnitionServer(setup: setup)
+                server.listen(on: device)
+                running.ignitionServer = server
+            }
         }
 
         // Write state file (for display info and stale-state detection on relaunch)

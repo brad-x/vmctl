@@ -44,9 +44,8 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     /// A Docker host's docker.sock relay
     public var dockerRelay: DockerRelay?
 
-    /// A guest that powers off when this vsock port is connected to; tried
-    /// before ACPI
-    public var shutdownVsockPort: UInt32?
+    /// Gives a Docker host its setup
+    var ignitionServer: IgnitionServer?
 
     /// The Docker host's idle shutdown check
     var idleTimer: DispatchSourceTimer?
@@ -243,12 +242,6 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
             try? await machine.stop()
             cleanup()
             return
-        }
-
-        if let port = shutdownVsockPort,
-           let dev = machine.socketDevices.first as? VZVirtioSocketDevice {
-            log("Requesting shutdown over vsock port \(port) for VM '\(name)'")
-            if let conn = try? await dev.connect(toPort: port) { conn.close() }
         }
 
         // Request graceful ACPI shutdown
