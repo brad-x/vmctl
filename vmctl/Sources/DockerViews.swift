@@ -244,7 +244,7 @@ struct DockerSettingsSection: View {
                 }
                 GridRow {
                     lbl("System")
-                    Text(manager.dockerProgress ?? "Fedora CoreOS. It updates itself, for the next start.")
+                    Text(manager.dockerProgress ?? "Fedora CoreOS")
                 }
                 if vm.isRunning {
                     GridRow {

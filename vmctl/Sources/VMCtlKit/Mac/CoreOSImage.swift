@@ -74,7 +74,7 @@ struct CoreOSImage {
         let unpacked = Self.folder.appendingPathComponent("\(release).unpacking")
         let file = Self.folder.appendingPathComponent("\(release).raw")
         try Download.file(from: location, to: compressed) { percent in
-            progress("Downloading Fedora CoreOS \(release): \(percent) %")
+            progress("Downloading Fedora CoreOS: \(percent) %")
         }
         defer {
             try? FileManager.default.removeItem(at: compressed)
