@@ -740,10 +740,7 @@ struct DetailView: View {
                             Text(iface.mac)
                                 .font(.system(size: 12, design: .monospaced))
                                 .textSelection(.enabled)
-                            Text(iface.ip ?? "—")
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundColor(iface.ip != nil ? .primary : .secondary)
-                                .textSelection(.enabled)
+                            IPAddressText(address: iface.ip)
                         }
                     }
                 }
@@ -1443,5 +1440,23 @@ struct DetailColumns<Left: View, Right: View>: View {
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+
+/// The IP address of a running guest, or why there is none to show
+struct IPAddressText: View {
+    let address: String?
+
+    var body: some View {
+        if let address {
+            Text(address)
+                .font(.system(size: 12, design: .monospaced))
+                .textSelection(.enabled)
+        } else {
+            Label("IP unknown", systemImage: "questionmark.circle")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+                .help(VMEntry.unknownIPHelp)
+        }
     }
 }

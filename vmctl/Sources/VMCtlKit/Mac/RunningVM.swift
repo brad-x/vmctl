@@ -39,6 +39,8 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
     /// What was connected to the network devices whose cable is out
     private var unplugged: [Int: VZNetworkDeviceAttachment] = [:]
 
+    var guestAgent: GuestAgentPort?
+
     /// A Docker host's docker.sock relay
     public var dockerRelay: DockerRelay?
 
@@ -276,6 +278,7 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
 
         // Tear down the control socket listener
         stopControlListener()
+        guestAgent?.stop()
         dockerRelay?.stop()
         dockerRelay = nil
         idleTimer?.cancel()
@@ -283,7 +286,7 @@ public class RunningVM: NSObject, VZVirtualMachineDelegate {
 
         log("Cleaning up VM '\(name)'")
         for net in networks {
-            if net.helperProcess.isRunning { net.helperProcess.terminate() }
+            net.helperProcess.end()
             try? FileManager.default.removeItem(atPath: net.clientSocketPath)
             log("Terminated vmnet-helper for \(net.name)")
         }

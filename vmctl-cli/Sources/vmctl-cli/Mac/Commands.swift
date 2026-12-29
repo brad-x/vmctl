@@ -172,8 +172,7 @@ struct VirtualizationStart {
                pidAlive(state.host_pid) {
                 print("\(name) started (PID \(state.host_pid))")
                 for net in state.networks {
-                    let ip = VMCtl.lookupIP(forMAC: net.mac)
-                    print("  \(net.name): mac=\(net.mac)\(ip.map { " ip=\($0)" } ?? "")")
+                    print("  \(net.name): mac=\(net.mac)")
                 }
                 if let cfg = try? ctl.loadConfig(paths.config), cfg.vm.isDocker {
                     let sock = VMCtl.dockerSocket(vmDir: dir).path
@@ -382,8 +381,9 @@ func showVirtualizationStatus(_ name: String, clean: Bool) throws {
     print("Host:    PID \(state.host_pid)")
     print("Started: \(state.started_at)")
 
+    let addresses = VMCtl.ipAddresses(of: state.networks.map(\.mac), vmDirectory: dir)
     for net in state.networks {
-        let ip = VMCtl.lookupIP(forMAC: net.mac) ?? "unknown"
+        let ip = addresses[net.mac] ?? VMEntry.unknownIP
         let vmnetStatus = pidAlive(net.vmnet_pid) ? "running" : "dead"
         print("  \(net.name):")
         print("    MAC:    \(net.mac)")

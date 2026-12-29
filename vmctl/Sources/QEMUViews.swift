@@ -761,6 +761,9 @@ struct QEMUDetailView: View {
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(.secondary)
                                 .textSelection(.enabled)
+                            if vm.isRunning, let mac = net.mac {
+                                IPAddressText(address: vm.addresses[macInGuest(mac)])
+                            }
                             Spacer()
                             if vm.isRunning, let nic = editNets.firstIndex(where: { $0.id == net.id }) {
                                 linkToggle(nic)

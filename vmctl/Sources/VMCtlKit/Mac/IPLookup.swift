@@ -3,7 +3,16 @@ import Foundation
 // Which IP address a VM got, by its MAC address
 
 extension VMCtl {
-    public static func lookupIP(forMAC mac: String) -> String? {
+    /// The IP addresses of a running Virtualization VM, by MAC address
+    public static func ipAddresses(of macs: [String], vmDirectory: URL) -> [String: String] {
+        ipAddresses(of: macs) {
+            let socket = vmDirectory.appendingPathComponent(GuestAgentPort.socketFile).path
+            guard FileManager.default.fileExists(atPath: socket) else { return [:] }
+            return try QEMUGuestAgent(socket: socket).ipAddresses()
+        }
+    }
+
+    static func lookupIP(forMAC mac: String) -> String? {
         let mac = MACAddress.normalized(mac)
         let leases = try? String(contentsOfFile: "/var/db/dhcpd_leases", encoding: .utf8)
         // Not all guests are in the leases with their MAC address: Debian

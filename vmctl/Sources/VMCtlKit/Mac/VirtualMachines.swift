@@ -300,7 +300,7 @@ extension VMCtl {
     // MARK: - VZ Configuration Builder
 
     private func buildVZConfiguration(
-        vmCfg: VMSettings, diskURL: URL, efiURL: URL,
+        vmCfg: VMSettings, guestAgent: GuestAgentPort, diskURL: URL, efiURL: URL,
         networkAttachments: [(fileHandle: FileHandle, mac: String)],
         sharedFolders: [SharedFolderConfig],
         extraDisks: [ExtraDiskConfig], vmDir: URL,
@@ -364,6 +364,11 @@ extension VMCtl {
         // Vsock
         config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
 
+        // Programs in the guest that work with the Mac
+        let console = VZVirtioConsoleDeviceConfiguration()
+        console.ports[0] = guestAgent.configuration
+        config.consoleDevices = [console]
+
         // Audio
         let audioIn = VZVirtioSoundDeviceConfiguration()
         let inputStream = VZVirtioSoundDeviceInputStreamConfiguration()
@@ -411,6 +416,12 @@ extension VMCtl {
 
     // MARK: - Commands
 
+    /// IP addresses by the networks' names
+    private static func ips(of networks: [(name: String, mac: String)], in vmDirectory: URL) -> [String: String] {
+        let found = ipAddresses(of: networks.map(\.mac), vmDirectory: vmDirectory)
+        return Dictionary(uniqueKeysWithValues: networks.compactMap { net in found[net.mac].map { (net.name, $0) } })
+    }
+
     // MARK: list
 
     @MainActor
@@ -457,9 +468,7 @@ extension VMCtl {
                 status = "running"
                 pid = Int(ProcessInfo.processInfo.processIdentifier)
                 startedAt = running.startedAt
-                for net in running.networks {
-                    if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
-                }
+                ips = Self.ips(of: running.networks.map { ($0.name, $0.mac) }, in: dir)
             } else if let state = loadState(paths.state) {
                 // State file exists but no in-memory VM — check if the
                 // host process (e.g. a CLI-launched daemon) is still alive.
@@ -467,9 +476,7 @@ extension VMCtl {
                     status = "running"
                     pid = state.host_pid
                     startedAt = state.started_at
-                    for net in state.networks {
-                        if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
-                    }
+                    ips = Self.ips(of: state.networks.map { ($0.name, $0.mac) }, in: dir)
                 } else {
                     // Process is dead — clean up stale state
                     clearState(paths.state)
@@ -505,12 +512,8 @@ extension VMCtl {
             return (nil, nil)
         }
 
-        var ips: [String: String] = [:]
-        var macs: [String: String] = [:]
-        for net in running.networks {
-            macs[net.name] = net.mac
-            if let ip = Self.lookupIP(forMAC: net.mac) { ips[net.name] = ip }
-        }
+        let ips = Self.ips(of: running.networks.map { ($0.name, $0.mac) }, in: dir)
+        let macs = Dictionary(uniqueKeysWithValues: running.networks.map { ($0.name, $0.mac) })
         let ifaces = Dictionary(uniqueKeysWithValues: macs.map { k, v in
             (k, VMEntry.InterfaceInfo(mac: v, ip: ips[k]))
         })
@@ -590,7 +593,7 @@ extension VMCtl {
         var handedOver = false
         defer {
             if !handedOver {
-                for helper in helpers where helper.isRunning { helper.terminate() }
+                helpers.forEach { $0.end() }
                 try? FileManager.default.removeItem(atPath: tmpDir)
             }
         }
@@ -637,6 +640,7 @@ extension VMCtl {
 
         // Build Virtualization.framework configuration
         let vzConfig: VZVirtualMachineConfiguration
+        var guestAgent: GuestAgentPort?
         var discs = DiscSet()
         if !vmCfg.isDocker {
             discs = try DiscSet(cfg, iso: iso, log: log)
@@ -665,8 +669,10 @@ extension VMCtl {
             throw VMCtlError.configError("macOS guests need a Mac with Apple silicon")
             #endif
         } else {
+            let agent = GuestAgentPort()
+            guestAgent = agent
             vzConfig = try buildVZConfiguration(
-                vmCfg: vmCfg, diskURL: diskURL, efiURL: efiURL,
+                vmCfg: vmCfg, guestAgent: agent, diskURL: diskURL, efiURL: efiURL,
                 networkAttachments: networkInfos.map { ($0.fileHandle, $0.mac) },
                 sharedFolders: cfg.shared_folders ?? [],
                 extraDisks: cfg.extra_disks ?? [], vmDir: dir,
@@ -695,6 +701,15 @@ extension VMCtl {
         handedOver = true
         Self.runningVMs[vmCfg.name] = running
         running.adoptDiscs(discs)
+        if let guestAgent {
+            do {
+                try guestAgent.listen(in: dir)
+                (machine.consoleDevices.first as? VZVirtioConsoleDevice)?.delegate = guestAgent
+                running.guestAgent = guestAgent
+            } catch {
+                log("Guest agent: \(error.localizedDescription)")
+            }
+        }
 
         // A Docker host's socket exists before `vmctl start` returns, so
         // docker commands run right after it wait for dockerd

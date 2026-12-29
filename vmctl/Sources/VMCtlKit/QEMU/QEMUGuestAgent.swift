@@ -8,22 +8,12 @@ extension QEMUVM {
     /// The IP addresses of the running VM, by MAC address as in macAddress(of:)
     public func ipAddresses() -> [String: String] {
         let macs = (config.networks ?? []).filter { $0.mode != "none" }.map(macAddress)
-        var found: [String: String] = [:]
-        #if os(macOS)
-        for mac in macs { found[mac] = VMCtl.lookupIP(forMAC: mac) }
-        #endif
-        // The Mac may not know: a guest on a bridged network, for example
-        let missing = macs.filter { found[$0] == nil }
-        if !missing.isEmpty, let told = try? ipAddressesFromGuest() {
-            for mac in missing { found[mac] = told[MACAddress.normalized(mac)] }
-        }
-        return found
+        return VMCtl.ipAddresses(of: macs, askGuest: ipAddressesFromGuest)
     }
 
     private func ipAddressesFromGuest() throws -> [String: String] {
         guard try guestAgentRuns() else { return [:] }
-        let agent = try QEMUGuestAgent(socket: path("guest-agent.sock"))
-        return QEMUGuestAgent.ipAddresses(in: try agent.run("guest-network-get-interfaces"))
+        return try QEMUGuestAgent(socket: path("guest-agent.sock")).ipAddresses()
     }
 
     /// QEMU knows whether a program in the guest has opened the channel. Without
@@ -32,6 +22,22 @@ extension QEMUVM {
         let devices = try QMPClient(socket: path("qmp.sock"), timeout: 2).run("query-chardev") as? [[String: Any]]
         let channel = devices?.first { $0["label"] as? String == "qga0" }
         return channel?["frontend-open"] as? Bool ?? false
+    }
+}
+
+extension VMCtl {
+    /// The IP addresses that guests have on networks, by MAC address
+    /// - askGuest: for those the Mac doesn't know, on bridged networks above all
+    static func ipAddresses(of macs: [String], askGuest: () throws -> [String: String]) -> [String: String] {
+        var found: [String: String] = [:]
+        #if os(macOS)
+        for mac in macs { found[mac] = lookupIP(forMAC: mac) }
+        #endif
+        let missing = macs.filter { found[$0] == nil }
+        if !missing.isEmpty, let told = try? askGuest() {
+            for mac in missing { found[mac] = told[MACAddress.normalized(mac)] }
+        }
+        return found
     }
 }
 
@@ -48,7 +54,11 @@ final class QEMUGuestAgent {
         while try connection.receive()["return"] as? Int != number {}
     }
 
-    func run(_ command: String) throws -> Any {
+    func ipAddresses() throws -> [String: String] {
+        Self.ipAddresses(in: try run("guest-network-get-interfaces"))
+    }
+
+    private func run(_ command: String) throws -> Any {
         try connection.send(["execute": command])
         let reply = try connection.receive()
         guard let result = reply["return"] else {

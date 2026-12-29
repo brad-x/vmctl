@@ -56,7 +56,7 @@ public final class QEMURunner {
     }
 
     private func stopHelpers() {
-        for helper in helpers where helper.isRunning { helper.terminate() }
+        helpers.forEach { $0.end() }
         helpers.forEach { $0.waitUntilExit() }
         helpers = []
     }

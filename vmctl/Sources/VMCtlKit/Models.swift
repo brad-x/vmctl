@@ -117,6 +117,11 @@ public struct VMEntry: Codable, Identifiable {
 
     public var isRunning: Bool { status == "running" }
 
+    /// What to show when a running VM's IP address isn't known
+    public static let unknownIP = "unknown"
+    public static let unknownIPHelp = "The Mac doesn't know this guest's address yet. On a bridged network, "
+        + "install the QEMU guest agent in the guest (qemu-guest-agent on Linux) to see it."
+
     public var sortedInterfaces: [(name: String, mac: String, ip: String?)] {
         interfaces.map { ($0.key, $0.value.mac, $0.value.ip) }.sorted { $0.name < $1.name }
     }
