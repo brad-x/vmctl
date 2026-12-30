@@ -14,7 +14,7 @@ A badge on each VM in the app says what runs it:
 |---|---|---|
 | **VZ** | Apple's Virtualization.framework | Linux, and macOS guests on Apple silicon |
 | **QEMU-HVF** | QEMU on Hypervisor.framework | Guests with the same architecture as the Mac |
-| **QEMU-HVDBT** | QEMU with the [HybridHypervisor](https://git.brad-x.com/brad/HybridHypervisor) x86 engine | x86 guests on Apple silicon, Windows 11 included |
+| **QEMU-HVDBT** | QEMU with the [HybridHypervisor](#credits) x86 engine | x86 guests on Apple silicon, Windows 11 included |
 | **QEMU-TCG** | QEMU's own emulation | Everything else, such as PowerPC and 68k Macs |
 
 ## Features
@@ -101,6 +101,15 @@ swift test
 
 Report bugs and suggest features in the [issues](https://git.brad-x.com/brad/vmctl/issues), or send a [pull request](https://git.brad-x.com/brad/vmctl/pulls). You can sign in with GitHub. Changes to QEMU itself go to [brad/qemu](https://git.brad-x.com/brad/qemu).
 
+## Credits
+
+Fast x86 guests on Apple silicon are possible because of two people's work:
+
+- **[nfzerox](https://github.com/nfzerox)** created HybridHypervisor, the x86 engine, for [VirtualIntelMacOnAppleSilicon](https://github.com/nfzerox/VirtualIntelMacOnAppleSilicon).
+- **[AotianNeo](https://github.com/AotianNeo)** develops it further in [a fork of that project](https://github.com/AotianNeo/VirtualIntelMacOnAppleSilicon). The engine in vmctl is based on that version.
+
+Both projects are under the MIT licence. [Our copy of the engine](https://git.brad-x.com/brad/HybridHypervisor) adds fixes and the changes that vmctl's QEMU needs.
+
 ## Licence
 
-vmctl is under the [MIT licence](LICENSE). The QEMU inside the released app is under the GPL, version 2, and its libraries have licences of their own. Their source is in the archive next to each release.
+vmctl is under the [MIT licence](LICENSE). The QEMU inside the released app is under the GPL, version 2. The HybridHypervisor engine is under the MIT licence, and the libraries have licences of their own. Their source is in the archive next to each release.
