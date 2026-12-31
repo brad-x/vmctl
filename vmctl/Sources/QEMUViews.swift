@@ -461,8 +461,8 @@ struct QEMUDetailView: View {
                     cpuModelRows
                     if vm.hybridEngineApplies {
                         GridRow {
-                            lbl("x86 engine")
-                            Toggle("HybridHypervisor", isOn: Binding(
+                            lbl("HybridHypervisor")
+                            Toggle("Enabled", isOn: Binding(
                                 get: { vm.config.usesHybridEngine ?? false },
                                 set: { on in save { $0.usesHybridEngine = on } }))
                                 .toggleStyle(.checkbox)
