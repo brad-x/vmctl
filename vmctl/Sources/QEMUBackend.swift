@@ -212,6 +212,21 @@ class QEMUManager: ObservableObject {
         }
     }
 
+    /// The same for a VM that the vmctl command asks for, which may have
+    /// started since the last refresh.
+    func showDisplay(ofVMAt directory: URL) async throws {
+        await refresh()
+        let path = directory.resolvingSymlinksInPath().path
+        guard let vm = vms.first(where: { $0.vm.directory.resolvingSymlinksInPath().path == path }) else {
+            throw VMCtlError.vmNotFound(directory.lastPathComponent)
+        }
+        guard vm.isRunning else { throw VMCtlError.vmNotRunning(vm.name) }
+        lastError = nil
+        showDisplay(vm)
+        if let lastError { throw VMCtlError.configError(lastError) }
+        NSApp.activate()
+    }
+
     /// Show each pixel of the guest as one of a Retina screen, or not: from
     /// now on, and in the VM's window if it's open.
     func setRetina(_ name: String, _ isOn: Bool) async {

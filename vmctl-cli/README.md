@@ -139,6 +139,7 @@ them too, on macOS and Linux; for the rest, still use qemuctl:
 vmctl list
 vmctl start Linux/Gentoo            # in the background, with VNC
 vmctl start Linux/Gentoo --gui      # in a window; --detach returns once it runs
+vmctl show Linux/Gentoo             # open its window again (macOS)
 vmctl stop Linux/Gentoo             # shut down; --force turns it off
 vmctl reset Linux/Gentoo
 vmctl qemu-command Linux/Gentoo     # show the QEMU command
