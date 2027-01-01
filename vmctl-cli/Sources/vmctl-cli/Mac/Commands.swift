@@ -7,7 +7,7 @@ import VMCtlKit
 // What only macOS has: the commands for Virtualization.framework VMs, and what
 // the shared commands do for them.
 
-let platformCommands: [ParsableCommand.Type] = sharedCommands + [DockerCommand.self]
+let platformCommands: [ParsableCommand.Type] = sharedCommands + [DockerCommand.self, ShowWindow.self]
 
 func installSignalHandlers(ctl: VMCtl, name: String) {
     let sigintSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
@@ -705,5 +705,17 @@ final class ProgressLine {
             barIsOpen = false
         }
         fflush(stdout)
+    }
+}
+
+struct ShowWindow: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "show", abstract: "Open the window of a running QEMU VM, in the vmctl app")
+
+    @Argument(help: "VM name")
+    var name: String
+
+    func run() throws {
+        try AppRequest.showWindow(of: findQEMUVM(name), vmctl: URL(fileURLWithPath: resolveExecutablePath()))
     }
 }

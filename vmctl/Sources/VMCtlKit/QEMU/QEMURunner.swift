@@ -17,7 +17,8 @@ public final class QEMURunner {
 
     /// Start the VM and return when it has ended.
     /// - report: called with things the user should know
-    public func run(report: (String) -> Void) throws {
+    /// - onReady: called once the VM runs
+    public func run(report: (String) -> Void, onReady: () -> Void = {}) throws {
         guard vm.state == .stopped else { throw VMCtlError.vmAlreadyRunning(vm.name) }
 
         var builder = try QEMUCommandBuilder(config: vm.config, directory: vm.directory,
@@ -43,6 +44,7 @@ public final class QEMURunner {
         while qemu.isRunning {
             if vm.answers {
                 rememberBootOrder(command.bootOrder)
+                onReady()
                 break
             }
             Thread.sleep(forTimeInterval: 0.1)

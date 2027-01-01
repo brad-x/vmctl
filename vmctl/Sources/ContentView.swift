@@ -1315,8 +1315,8 @@ struct CreateVMView: View {
 // MARK: - Content View
 
 struct ContentView: View {
-    @StateObject private var manager = VMManager()
-    @StateObject private var qemu = QEMUManager()
+    @ObservedObject var manager: VMManager
+    @ObservedObject var qemu: QEMUManager
     @State private var autoRefreshTask: Task<Void, Never>?
     @State private var missingDeps: [String] = []
     @State private var showMissingAlert = false

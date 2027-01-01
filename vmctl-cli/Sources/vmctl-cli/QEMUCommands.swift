@@ -97,7 +97,9 @@ struct Screenshot: ParsableCommand {
 
 /// Start a VM, either in this process, which then stays until the VM ends, or
 /// in one of its own in the background.
-func startQEMUVM(_ vm: QEMUVM, window: Bool, inBackground: Bool) throws {
+/// - window: start it for a window, rather than for VNC
+/// - opensWindow: have the app open that window
+func startQEMUVM(_ vm: QEMUVM, window: Bool, opensWindow: Bool, inBackground: Bool) throws {
     #if os(Linux)
     prepareNetworks(of: vm)
     #endif
@@ -106,8 +108,9 @@ func startQEMUVM(_ vm: QEMUVM, window: Bool, inBackground: Bool) throws {
         let pid = try vm.startInBackground(window: window, vmctl: vmctl)
         print("\(vm.name) started (PID \(pid))")
         if !window || !hasWindow(vm), let port = vm.config.vncPort { print("  VNC: localhost:\(port)") }
+        if opensWindow { openWindow(of: vm) }
     } else {
-        try runInThisProcess(vm, window: window)
+        try runInThisProcess(vm, window: window, opensWindow: opensWindow)
     }
 }
 
@@ -120,7 +123,21 @@ private func hasWindow(_ vm: QEMUVM) -> Bool {
     #endif
 }
 
-private func runInThisProcess(_ vm: QEMUVM, window: Bool) throws {
+/// The VM runs without its window too, for example when nobody is logged in
+/// at the Mac: say so, but go on.
+private func openWindow(of vm: QEMUVM) {
+    #if os(macOS)
+    guard vm.displaySocket != nil else { return }       // QEMU has opened its own
+    do {
+        try AppRequest.showWindow(of: vm, vmctl: URL(fileURLWithPath: resolveExecutablePath()))
+    } catch {
+        print("\(vm.name) runs, but its window can't be opened: \(error.localizedDescription)")
+        print("  Try again with: vmctl show \(shellQuoted(vm.name))")
+    }
+    #endif
+}
+
+private func runInThisProcess(_ vm: QEMUVM, window: Bool, opensWindow: Bool) throws {
     // Closing the terminal doesn't stop the VM. Control-C and kill shut it
     // down properly, and turn it off the second time.
     signal(SIGHUP, SIG_IGN)
@@ -128,10 +145,12 @@ private func runInThisProcess(_ vm: QEMUVM, window: Bool) throws {
         stopHandler(for: vm, signal: number)
     }
     defer { handlers.forEach { $0.cancel() } }
-    try QEMURunner(vm: vm, showsWindow: window).run { message in
+    try QEMURunner(vm: vm, showsWindow: window).run(report: { message in
         print(message)
         fflush(stdout)
-    }
+    }, onReady: {
+        if opensWindow { openWindow(of: vm) }
+    })
 }
 
 private func stopHandler(for vm: QEMUVM, signal number: Int32) -> DispatchSourceSignal {

@@ -39,7 +39,10 @@ struct Start: ParsableCommand {
                 throw ValidationError("--iso and --display-… aren't for QEMU VMs: see attach")
             }
             #endif
-            try startQEMUVM(vm, window: gui, inBackground: !foreground && (detach || !gui))
+            // With --foreground, the app or another vmctl started this one,
+            // and takes care of the window.
+            try startQEMUVM(vm, window: gui, opensWindow: gui && !foreground,
+                            inBackground: !foreground && (detach || !gui))
             return
         }
         #if os(macOS)

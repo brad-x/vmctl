@@ -65,7 +65,7 @@ vmctl status debian
 vmctl stop debian
 ```
 
-`vmctl help` lists every command, and `vmctl help create` explains the options of one. To see a QEMU VM's screen in vmctl's own window, start it from the app.
+`vmctl help` lists every command, and `vmctl help create` explains the options of one. `vmctl start NAME --gui` shows the VM in a window. On a Mac, you can close the window of a QEMU VM while it runs, and `vmctl show NAME` opens it again.
 
 ## Where VMs live
 
