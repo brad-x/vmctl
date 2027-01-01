@@ -38,9 +38,9 @@ brew trust brad-x/custom
 brew install --cask brad-x/custom/vmctl-app
 ```
 
-**Installer:** get the `.pkg` from the [releases page](https://git.brad-x.com/brad/vmctl/releases). It installs the app and, if you want it, the `vmctl` command. Apple hasn't notarised the releases yet, so open the installer once, close the warning, then choose **Open Anyway** in System Settings > Privacy & Security.
+**Installer:** get the `.pkg` from the [releases page](https://github.com/brad-x/vmctl/releases). It installs the app and, if you want it, the `vmctl` command. Apple hasn't notarised the releases yet, so open the installer once, close the warning, then choose **Open Anyway** in System Settings > Privacy & Security.
 
-**MacPorts:** the port in [macports-custom](https://git.brad-x.com/brad/macports-custom) builds vmctl from source and uses QEMU from MacPorts. The [product page](https://brad-x.com/vmctl/#install) has the steps.
+**MacPorts:** the port in [macports-custom](https://github.com/brad-x/macports-custom) builds vmctl from source and uses QEMU from MacPorts. The [product page](https://brad-x.com/vmctl/#install) has the steps.
 
 **Linux:** there are no packages yet. [Build it](#build) and install QEMU from your distribution.
 
@@ -99,7 +99,7 @@ swift test
 
 ## Contribute
 
-Report bugs and suggest features in the [issues](https://git.brad-x.com/brad/vmctl/issues), or send a [pull request](https://git.brad-x.com/brad/vmctl/pulls). You can sign in with GitHub. Changes to QEMU itself go to [brad/qemu](https://git.brad-x.com/brad/qemu).
+Report bugs and suggest features in the [issues](https://github.com/brad-x/vmctl/issues), or send a [pull request](https://github.com/brad-x/vmctl/pulls). Changes to QEMU itself go to [brad-x/qemu](https://github.com/brad-x/qemu).
 
 ## Credits
 
@@ -108,7 +108,7 @@ Fast x86 guests on Apple silicon are possible because of two people's work:
 - **[nfzerox](https://github.com/nfzerox)** created HybridHypervisor, the x86 engine, for [VirtualIntelMacOnAppleSilicon](https://github.com/nfzerox/VirtualIntelMacOnAppleSilicon).
 - **[AotianNeo](https://github.com/AotianNeo)** develops it further in [a fork of that project](https://github.com/AotianNeo/VirtualIntelMacOnAppleSilicon). The engine in vmctl is based on that version.
 
-Both projects are under the MIT licence. [Our copy of the engine](https://git.brad-x.com/brad/HybridHypervisor) adds fixes and the changes that vmctl's QEMU needs.
+Both projects are under the MIT licence. [Our copy of the engine](https://github.com/brad-x/HybridHypervisor) adds fixes and the changes that vmctl's QEMU needs.
 
 ## Licence
 

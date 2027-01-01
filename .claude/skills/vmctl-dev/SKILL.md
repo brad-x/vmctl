@@ -9,13 +9,13 @@ description: Change, build, test and release vmctl (the SwiftUI app and the comm
 
 | What | Where |
 |---|---|
-| vmctl: the app, the command, and the scripts for the QEMU inside the app (`qemu/`) | `$SRC/vmctl`, git.brad-x.com/brad/vmctl |
-| Changes to QEMU, and the x86 engine | git.brad-x.com/brad/qemu and brad/HybridHypervisor (`qemu-hvdbt` skill) |
+| vmctl: the app, the command, and the scripts for the QEMU inside the app (`qemu/`) | `$SRC/vmctl`, github.com/brad-x/vmctl |
+| Changes to QEMU, and the x86 engine | github.com/brad-x/qemu and brad-x/HybridHypervisor (`qemu-hvdbt` skill) |
 | Port `emulators/vmctl`, and those it uses: `emulators/qemu-hvdbt`, `net/vmnet-helper`, `python/py-virt-firmware` | `$SRC/macports-custom` |
 | Cask `vmctl-app` | homebrew-custom on GitHub, `Casks/vmctl-app.rb` |
 | Product page | brad/brad-x.com, `static/vmctl/` (`vmctl-product-page` skill) |
 
-Every change: branch + `tea pr create --repo brad/<repo>` (`gh` for homebrew-custom). The user merges. qemuctl and qemu-netctl were retired on 2026-12-27: vmctl does what they did.
+Every change: branch + `gh pr create --repo brad-x/<repo>`; macports-custom and brad-x.com are on Gitea (`tea pr create --repo brad/<repo>`), which only the internal network reaches. The user merges. qemuctl and qemu-netctl were retired on 2026-12-27: vmctl does what they did.
 
 ## Layout
 - `vmctl/Sources/VMCtlKit` is the shared code; the CLI's `vmctl-cli/Sources/VMCtlKit` is a symlink to it. The app compiles it into itself (no separate module), so type names must not clash with the app's.
@@ -93,14 +93,14 @@ The user decides when, and which version. Publishing, and each merge, needs thei
 2. **Trial.** `./package.sh <version>-trial1` (`TRIAL=1` allows uncommitted changes) and let the user install the pkg. On both kinds of Mac: a QEMU VM and a Virtualization VM start, vmctl's window shows the guest, 3D works, and on Apple silicon an x86 VM runs with the engine.
 3. **Build.** `./package.sh <version>`. `Release/<version>` gets the pkg, the zip (app only), the source archive and `SHA256SUMS`. The version in the app comes from the argument, nothing in the repository needs a bump.
 4. **Tag** that commit `v<version>` (annotated) and push the tag.
-5. **Upload as a draft**, with **all four files**: `tea release create --repo brad/vmctl --tag v<version> --title "vmctl <version>" --note-file <notes> --draft -a <file> …`; add a missing one with `tea release assets create`. The source archive is a licence obligation: never publish the app without it. It's over 400 MB: watch Gitea's memory while it goes up.
-6. **Publish**: `tea api -X PATCH --data '{"draft": false}' /repos/brad/vmctl/releases/<id>`. Download the files again and check them with `SHA256SUMS`.
+5. **Upload as a draft**, with **all four files**: `gh release create v<version> --repo brad-x/vmctl --verify-tag --title "vmctl <version>" --notes-file <notes> --draft Release/<version>/*`. The source archive is a licence obligation: never publish the app without it.
+6. **Publish**: `gh release edit v<version> --repo brad-x/vmctl --draft=false --latest`. Download the files again and check them with `SHA256SUMS`.
 7. **Cask**: `version`, and `sha256` of the **pkg**, in a PR. In a disposable macOS VM (check first that its tap points at GitHub, `git remote -v`; after changing that, `brew trust` again): `brew style`, `brew audit --cask`, `brew livecheck`, install from the real URL, install over the previous version, uninstall.
 8. **Port**: `version`, `git.branch` (`git rev-parse v<version>^{commit}`), no `revision`, in a PR. Test as under "Test ports". A change to the port alone raises `revision`.
 9. **Product page**: `vmctl-product-page` skill, after the packages are merged, as it describes them. Merging doesn't publish it.
 10. Afterwards: remove the trials from `Release/` with the user's OK, and note the release in memory.
 
-**Release notes** (the last release is the model): what's new for a user, how to install with Homebrew, the pkg and the zip, known limits, and where the source is. Say what the reader has to do. Don't write that macOS "doesn't block the app": the user finds that sketchy. The notes can be changed later with `tea releases edit --note`, which leaves the files alone.
+**Release notes** (the last release is the model): what's new for a user, how to install with Homebrew, the pkg and the zip, known limits, and where the source is. Say what the reader has to do. Don't write that macOS "doesn't block the app": the user finds that sketchy. The notes can be changed later with `gh release edit --notes-file`, which leaves the files alone.
 
 **Gatekeeper:** the release is signed ad hoc and isn't notarised.
 - The cask uses `pkg`, not `app`: Homebrew runs Apple's `installer`, which isn't blocked and leaves no quarantine mark. As an `app` cask, macOS blocked the app and killed the `vmctl` command without a message.
