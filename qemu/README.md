@@ -13,7 +13,7 @@ Each one runs those that it needs, and doesn't repeat what is done. Everything t
 - `bundle.sh universal` puts together what goes into the app, and checks that it needs nothing from elsewhere and no newer macOS.
 - `licenses.sh` and `sources.sh` collect the licences and make the source archive.
 
-Our changes to QEMU are in a repository of their own, [brad/qemu](https://git.brad-x.com/brad/qemu), which the qemu-hvdbt port and formula use too. One of them is `-display vmctl`: QEMU shares the VM's screen with vmctl, which shows it in a window of its own. How the two talk is in `include/ui/vmctl-display.h` there. `test/build-and-run` tests it without a window.
+Our changes to QEMU are in a repository of their own, [brad-x/qemu](https://github.com/brad-x/qemu), which the qemu-hvdbt port and formula use too. One of them is `-display vmctl`: QEMU shares the VM's screen with vmctl, which shows it in a window of its own. How the two talk is in `include/ui/vmctl-display.h` there. `test/build-and-run` tests it without a window.
 
 ## What it takes
 

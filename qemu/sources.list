@@ -3,10 +3,10 @@
 # fetch.sh downloads these and checks them; sources.sh puts the same files
 # next to every release.
 qemu             11.2.0     baae6eac4a6dbeffaff194e23f0fe7f72514480071bb2d0f0e9b70c3b4aaded5  https://download.qemu.org/qemu-11.2.0.tar.xz
-# Our changes to it, from https://git.brad-x.com/brad/qemu
-qemu-patch       11.2.0-hvdbt.5  475bed18fe48b8279e0587806b498f66841d35b29513bf8488a15476cff58d13  https://git.brad-x.com/brad/qemu/releases/download/v11.2.0-hvdbt.5/qemu-11.2.0-hvdbt.5.patch
-# The x86 engine for Apple silicon, https://git.brad-x.com/brad/HybridHypervisor
-engine           2026.12.31.2 8bc500d657555cc29451c5b853a32f95589f71851d9bdc4a42e72dfff232a8cd  https://git.brad-x.com/brad/HybridHypervisor/archive/hvdbt-2026.12.31.2.tar.gz
+# Our changes to it, from https://github.com/brad-x/qemu
+qemu-patch       11.2.0-hvdbt.5  475bed18fe48b8279e0587806b498f66841d35b29513bf8488a15476cff58d13  https://github.com/brad-x/qemu/releases/download/v11.2.0-hvdbt.5/qemu-11.2.0-hvdbt.5.patch
+# The x86 engine for Apple silicon, https://github.com/brad-x/HybridHypervisor
+engine           2026.12.31.2 8bc500d657555cc29451c5b853a32f95589f71851d9bdc4a42e72dfff232a8cd  https://github.com/brad-x/HybridHypervisor/releases/download/hvdbt-2026.12.31.2/hvdbt-2026.12.31.2.tar.gz
 # Libraries, and the programs beside QEMU
 gettext          1.0        71132a3fb71e68245b8f2ac4e9e97137d3e5c02f415636eb508ae607bc01add7  https://ftp.gnu.org/gnu/gettext/gettext-1.0.tar.xz
 libffi           3.6.0      31ff1fe32deaebfbb388727f32677bb254bf2a41382c51464c0b1837c9ee9828  https://github.com/libffi/libffi/releases/download/v3.6.0/libffi-3.6.0.tar.gz

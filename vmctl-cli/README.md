@@ -17,11 +17,11 @@ Key features:
 - **CD/DVD drives** — saved with the VM, changeable while it runs, one of them bootable; the same for QEMU VMs
 - **Daemon monitoring** — background thread watches vfkit and cleans up on exit
 - **GUI app** — native macOS SwiftUI interface using the same VMCtlKit library
-- **QEMU VMs in the GUI** — the app also lists and runs [qemuctl](https://git.brad-x.com/brad/qemuctl) VMs (see below)
+- **QEMU VMs in the GUI** — the app also lists and runs qemuctl VMs (see below)
 
 ## QEMU VMs in the GUI app
 
-When [qemuctl](https://git.brad-x.com/brad/qemuctl) is installed (`~/.local/bin`, `/opt/local/bin`,
+When qemuctl is installed (`~/.local/bin`, `/opt/local/bin`,
 `/usr/local/bin` or `/opt/homebrew/bin`), the app shows its VMs in the sidebar alongside the
 Virtualization-framework VMs, in one tree: both kinds live in `~/.vmctl` and share its
 folders (e.g. `Linux/Gentoo` under a Linux folder). A badge on each VM says what runs it:
